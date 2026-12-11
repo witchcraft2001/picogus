@@ -6,7 +6,7 @@
  *  (at your option) any later version.
  */
 #include "ug_audio.h"
-#include "audio_i2s.pio.h"
+#include "../audio/audio_serial_format.h"
 #include "hardware/dma.h"
 #include "hardware/irq.h"
 #include "hardware/clocks.h"
@@ -93,10 +93,10 @@ int ug_audio_init(PIO pio, uint sm, uint dma0, uint dma1,
     gpio_set_function(clk_pin_base, gpio_func);
     gpio_set_function(clk_pin_base + 1, gpio_func);
 
-    if (!pio_can_add_program(pio, &audio_i2s_program)) return -1;
-    uint offset = pio_add_program(pio, &audio_i2s_program);
-    ug_hw_note_program(pio, offset, audio_i2s_program.length, "audio_i2s");
-    audio_i2s_program_init(pio, sm, offset, data_pin, clk_pin_base);
+    if (!pio_can_add_program(pio, &PG_AUDIO_PROGRAM)) return -1;
+    uint offset = pio_add_program(pio, &PG_AUDIO_PROGRAM);
+    ug_hw_note_program(pio, offset, PG_AUDIO_PROGRAM.length, PG_AUDIO_PROGRAM_NAME);
+    PG_AUDIO_PROGRAM_INIT(pio, sm, offset, data_pin, clk_pin_base);
 
     /* divider: program emits 2 BCLK edges per instruction pair;
      * reuse the pico-extras formula divider = sysclk*4/rate (Q8). */

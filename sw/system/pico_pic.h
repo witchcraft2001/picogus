@@ -25,7 +25,14 @@
 
 #include "include/dosbox-x-compat.h"
 
+#ifdef UG_BOARD_PICOMEM1
+// PicoMEM 1.x: IRQ goes through a 74LVC04 inverter, so GP0 low = asserted.
+#define IRQ_PIN 0
+#define PIC_IRQ_ASSERTED 0
+#else
 #define IRQ_PIN 21 // TODO don't spread around pin definitions like this
+#define PIC_IRQ_ASSERTED 1
+#endif
 
 #ifdef __cplusplus
 extern "C" {
@@ -45,12 +52,12 @@ int64_t PIC_HandleEvent(alarm_id_t id, void *user_data);
 
 static __force_inline void PIC_ActivateIRQ(void) {
     // puts("activate irq");
-    gpio_put(IRQ_PIN, 1); 
+    gpio_put(IRQ_PIN, PIC_IRQ_ASSERTED); 
     // alarm_pool_add_alarm_in_us(alarm_pool, 500, clear_irq, 0, true);
 }
 
 static __force_inline void PIC_DeActivateIRQ(void) {
-    gpio_put(IRQ_PIN, 0); 
+    gpio_put(IRQ_PIN, !PIC_IRQ_ASSERTED); 
 }
 
 static __force_inline void PIC_AddEvent(PIC_TimerEvent* event, uint32_t delay, Bitu val) {

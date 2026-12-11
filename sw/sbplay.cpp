@@ -1,3 +1,6 @@
+#ifdef UG_ISA_PM
+#include "ultrags/ug_pm.h"
+#endif
 #include "ultrags/ug_config.h"
 /*
  *  Copyright (C) 2022-2024  Ian Scott
@@ -225,6 +228,9 @@ void audio_sample_handler(void) {
 }
 
 void play_adlib() {
+#ifdef UG_ISA_PM
+    ug_handshake_guard_core1();   // before PIC_Init's alarm pool: alarm 2 stays free
+#endif
     DBG_PUTS("starting core 1");
     // flash_safe_execute_core_init();
     uint32_t start, end;

@@ -1,0 +1,40 @@
+;
+; SPDX-License-Identifier: GPL-2.0-or-later
+; This program is free software under GPL version 2 or any later version.
+;
+; PCM510x FMT=1: 16-bit stereo, MSB coincident with the LRCK transition.
+; LRCK HIGH = left, LOW = right (TI SLAS764B, Figure 14).
+; Keep the legacy GUS/AdLib FIFO layout: right in bits31..16, left in15..0.
+; BCK is side-set bit0, LRCK bit1. 32 BCK / 64 instructions per frame,
+; exactly as for pico-extras I2S, so all existing clock dividers still apply.
+
+.program audio_left_justified
+.side_set 2
+
+bitloop_right:
+    out pins, 1       side 0b00
+    jmp x-- bitloop_right side 0b01
+    out pins, 1       side 0b00
+    set x, 14         side 0b01
+bitloop_left:
+    out pins, 1       side 0b10
+    jmp x-- bitloop_left side 0b11
+    out pins, 1       side 0b10
+public entry_point:
+    set x, 14         side 0b11
+
+% c-sdk {
+static inline void audio_left_justified_program_init(PIO pio, uint sm, uint offset,
+                                                    uint data_pin, uint clock_pin_base) {
+    pio_sm_config c = audio_left_justified_program_get_default_config(offset);
+    sm_config_set_out_pins(&c, data_pin, 1);
+    sm_config_set_sideset_pins(&c, clock_pin_base);
+    sm_config_set_out_shift(&c, false, true, 32);
+    sm_config_set_fifo_join(&c, PIO_FIFO_JOIN_TX);
+    pio_sm_init(pio, sm, offset, &c);
+    uint mask = (1u << data_pin) | (3u << clock_pin_base);
+    pio_sm_set_pindirs_with_mask(pio, sm, mask, mask);
+    pio_sm_set_pins(pio, sm, 0);
+    pio_sm_exec(pio, sm, pio_encode_jmp(offset + audio_left_justified_offset_entry_point));
+}
+%}

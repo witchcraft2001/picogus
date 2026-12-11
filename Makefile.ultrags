@@ -32,11 +32,15 @@ UG_CONFIG_BASELINE ?=
 UG_CONFIG_WAIT_BASELINE ?=
 CC ?= cc
 UG_PICOTOOL_SEED ?=
+PG_AUDIO_FMT1 ?= OFF
+PG_AUDIO_TEST_TONE ?= OFF
 PICOTOOL_ROOT := $(abspath $(BUILD))/tools/picotool
 
 export PICO_SDK_PATH PICO_EXTRAS_PATH
 
 CMAKE_COMMON := -DCMAKE_BUILD_TYPE=Release \
+	-DPG_AUDIO_FMT1=$(PG_AUDIO_FMT1) \
+	-DPG_AUDIO_TEST_TONE=$(PG_AUDIO_TEST_TONE) \
 	-DPython3_EXECUTABLE="$(UG_PYTHON)" \
 	-Dpicotool_DIR="$(PICOTOOL_ROOT)/install/picotool"
 
@@ -67,6 +71,67 @@ firmware: prepare-tools
 	cmake -S $(SW) -B $(BUILD)/ne2k-release $(CMAKE_COMMON) \
 		-DPROJECT_TYPE=NE2K -DPICO_BOARD=picow_fast -DPGDEBUG=OFF
 	cmake --build $(BUILD)/ne2k-release --parallel
+
+# --- PicoMEM 1.x clone (UG_BOARD=PICOMEM1, Pico W, three-phase ISA mux) ----
+# Fixed trees: build/picomem-release (multifw: GUS + AdLib + UltraGS),
+# build/picomem-ultrags (single UltraGS image). Delivery: build/CURRENT-PICOMEM.UF2.
+# PG_AUDIO_FMT1=ON selects PCM510x FMT=1 (left-justified) in every audio mode
+# and delivers build/CURRENT-PICOMEM-FMT1.UF2, keeping the default image intact.
+# NEVER flash a PicoGUS UF2 on this board (its I2S/PSRAM pins drive the
+# address multiplexer outputs) and never flash this one on a PicoGUS.
+.PHONY: picomem-check picomem-firmware picomem-ultrags picomem-ultrags-slow picomem-debug picomem-audio-test
+picomem-check:
+	$(UG_PYTHON) $(ROOT)/tools/ultrags/pm-pio-check.py
+
+picomem-firmware: prepare-tools picomem-check
+	$(checkenv)
+	@mkdir -p $(BUILD)/picomem-release
+	cmake -S $(SW) -B $(BUILD)/picomem-release $(CMAKE_COMMON) \
+		-DPROJECT_TYPE=MULTIFW -DUG_BOARD=PICOMEM1 -DPICO_BOARD=picomem1 \
+		-DPGDEBUG=OFF -DUG_PSRAM_SCK_MHZ=100
+	cmake --build $(BUILD)/picomem-release --parallel
+	$(UG_PYTHON) $(ROOT)/tools/ultrags/pm-pio-check.py --header $(BUILD)/picomem-release/pm_isa.pio.h
+	cp $(BUILD)/picomem-release/picogus.uf2 $(BUILD)/CURRENT-PICOMEM$(if $(filter 1 ON YES TRUE Y on yes true y,$(PG_AUDIO_FMT1)),-FMT1).UF2
+
+picomem-ultrags: prepare-tools picomem-check
+	$(checkenv)
+	@mkdir -p $(BUILD)/picomem-ultrags
+	cmake -S $(SW) -B $(BUILD)/picomem-ultrags $(CMAKE_COMMON) \
+		-DPROJECT_TYPE=ULTRAGS -DUG_BOARD=PICOMEM1 -DPICO_BOARD=picomem1 \
+		-DPGDEBUG=OFF -DUG_PSRAM_SCK_MHZ=100
+	cmake --build $(BUILD)/picomem-ultrags --parallel
+	$(UG_PYTHON) $(ROOT)/tools/ultrags/pm-pio-check.py --header $(BUILD)/picomem-ultrags/pm_isa.pio.h
+
+# Standalone DAC test at SDK default 125 MHz; reuses the fixed single-image tree.
+# ISA is parked (no WAIT/IRQ), PSRAM/settings/emulation are never initialized.
+# Default FMT=0 (I2S); PG_AUDIO_FMT1=ON makes a separate -FMT1 test delivery.
+picomem-audio-test: prepare-tools
+	$(checkenv)
+	@mkdir -p $(BUILD)/picomem-ultrags
+	cmake -S $(SW) -B $(BUILD)/picomem-ultrags $(CMAKE_COMMON) \
+		-DPROJECT_TYPE=ULTRAGS -DUG_BOARD=PICOMEM1 -DPICO_BOARD=picomem1 \
+		-DPGDEBUG=OFF -DPG_AUDIO_TEST_TONE=ON
+	cmake --build $(BUILD)/picomem-ultrags --parallel
+	$(UG_PYTHON) $(ROOT)/tools/ultrags/audio-tone-check.py --build $(BUILD)/picomem-ultrags --out $(BUILD)/host/picomem/audio
+	cp $(BUILD)/picomem-ultrags/pg-ultrags.uf2 $(BUILD)/CURRENT-PICOMEM-AUDIO-TEST$(if $(filter 1 ON YES TRUE Y on yes true y,$(PG_AUDIO_FMT1)),-FMT1).UF2
+
+# Bring-up variants: PSRAM SCK 50 MHz (shared PSRAM/SD SPI trace), and a
+# PGDEBUG UltraGS image printing over USB CDC only (the board has no UART-capable free pin).
+picomem-ultrags-slow: prepare-tools picomem-check
+	$(checkenv)
+	@mkdir -p $(BUILD)/picomem-ultrags-slow
+	cmake -S $(SW) -B $(BUILD)/picomem-ultrags-slow $(CMAKE_COMMON) \
+		-DPROJECT_TYPE=ULTRAGS -DUG_BOARD=PICOMEM1 -DPICO_BOARD=picomem1 \
+		-DPGDEBUG=OFF -DUG_PSRAM_SCK_MHZ=50
+	cmake --build $(BUILD)/picomem-ultrags-slow --parallel
+
+picomem-debug: prepare-tools picomem-check
+	$(checkenv)
+	@mkdir -p $(BUILD)/picomem-debug
+	cmake -S $(SW) -B $(BUILD)/picomem-debug $(CMAKE_COMMON) \
+		-DPROJECT_TYPE=ULTRAGS -DUG_BOARD=PICOMEM1 -DPICO_BOARD=picomem1 \
+		-DPGDEBUG=ON -DUG_PSRAM_SCK_MHZ=100
+	cmake --build $(BUILD)/picomem-debug --parallel
 
 # Keep a generated-code record of the real optimized polling paths; unlike
 # the C host fixtures, this inspects ARM object disassembly and pioasm opcodes.

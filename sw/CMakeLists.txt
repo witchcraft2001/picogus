@@ -3,6 +3,25 @@
 cmake_minimum_required(VERSION 3.13)
 
 set(PICO_BOARD_HEADER_DIRS ${CMAKE_CURRENT_LIST_DIR}/boards)
+# Target hardware. PICOGUS = PicoGUS 1.x/2.0 (default, unchanged).
+# PICOMEM1 = PicoMEM 1.x clone on a Pico W (schematic 2026-10-15): three-phase
+# multiplexed ISA bus, PSRAM on GP4..7, I2S on GP26..28, no DRQ/DACK, no M62429.
+# Never flash a PICOGUS image on a PICOMEM1 board: its I2S/PSRAM pins drive
+# the address multiplexer outputs.
+set(UG_BOARD "PICOGUS" CACHE STRING "Target board: PICOGUS or PICOMEM1")
+set_property(CACHE UG_BOARD PROPERTY STRINGS PICOGUS PICOMEM1)
+if(NOT UG_BOARD MATCHES "^(PICOGUS|PICOMEM1)$")
+    message(FATAL_ERROR "UG_BOARD must be PICOGUS or PICOMEM1")
+endif()
+if(UG_BOARD STREQUAL "PICOMEM1")
+    if(PICO_BOARD AND NOT PICO_BOARD STREQUAL "picomem1")
+        message(FATAL_ERROR "UG_BOARD=PICOMEM1 requires PICO_BOARD=picomem1 (got ${PICO_BOARD})")
+    endif()
+    set(PICO_BOARD "picomem1" CACHE STRING "" FORCE)
+elseif(PICO_BOARD STREQUAL "picomem1")
+    # The PicoGUS pinout on this board drives the mux outputs and IRQ.
+    message(FATAL_ERROR "PICO_BOARD=picomem1 requires UG_BOARD=PICOMEM1 (stale cache? use a fresh build tree)")
+endif()
 if(NOT PICO_BOARD)
     set(PICO_BOARD "picogus2")
     message("PICO_BOARD not set, defaulting to ${PICO_BOARD}")
@@ -27,6 +46,22 @@ project(picogus
 # CMake's project(VERSION) only allows numeric components, so the suffix lives here.
 set(PICOGUS_VERSION "${CMAKE_PROJECT_VERSION}")
 
+if(UG_BOARD STREQUAL "PICOMEM1")
+    set(UG_I2S_DATA_PIN 26)
+    set(UG_I2S_CLOCK_PIN_BASE 27)
+    set(UG_PSRAM_PIN_CS 5)
+    set(UG_PSRAM_PIN_SCK 6)
+    set(UG_PSRAM_PIN_MOSI 7)
+    set(UG_PSRAM_PIN_MISO 4)
+else()
+    set(UG_I2S_DATA_PIN 16)
+    set(UG_I2S_CLOCK_PIN_BASE 17)
+    set(UG_PSRAM_PIN_CS 1)
+    set(UG_PSRAM_PIN_SCK 2)
+    set(UG_PSRAM_PIN_MOSI 3)
+    set(UG_PSRAM_PIN_MISO 0)
+endif()
+
 set(CMAKE_C_STANDARD 11)
 set(CMAKE_CXX_STANDARD 17)
 
@@ -40,6 +75,11 @@ set(CMAKE_BUILD_TYPE "Release")
 if(NOT PROJECT_TYPE)
     set(PROJECT_TYPE "GUS")
     message("PROJECT_TYPE not set, defaulting to ${PROJECT_TYPE}")
+endif()
+if(UG_BOARD STREQUAL "PICOMEM1" AND NOT PROJECT_TYPE MATCHES "^(ULTRAGS|ADLIB|GUS|MULTIFW)$")
+    # Other types (SB/MPU/PSG/USB/NE2K/ANALYZER/ULTRAGS_DIAG) carry PicoGUS
+    # pins, ISA DMA or UART use that this board cannot provide.
+    message(FATAL_ERROR "UG_BOARD=PICOMEM1 supports PROJECT_TYPE ULTRAGS, ADLIB, GUS or MULTIFW only")
 endif()
 
 set(PICO_TINYUSB_PATH ${CMAKE_CURRENT_LIST_DIR}/tinyusb)
@@ -60,6 +100,11 @@ endfunction()
 
 
 option(PGDEBUG "Enable debug printf framework" OFF)
+option(PG_AUDIO_FMT1 "PCM510x FMT=1: left-justified audio instead of I2S" OFF)
+option(PG_AUDIO_TEST_TONE "Diagnostic only: standalone PicoMEM DAC tone, no ISA/PSRAM/settings" OFF)
+if(PG_AUDIO_TEST_TONE AND (NOT UG_BOARD STREQUAL "PICOMEM1" OR NOT PROJECT_TYPE STREQUAL "ULTRAGS"))
+    message(FATAL_ERROR "PG_AUDIO_TEST_TONE requires UG_BOARD=PICOMEM1 and PROJECT_TYPE=ULTRAGS")
+endif()
 find_package(Python3 COMPONENTS Interpreter QUIET)
 
 # Global definitions across all targets
@@ -79,7 +124,12 @@ add_compile_definitions(
 # Helper function for common firmware build
 function(config_target TARGET_NAME MULTIFW)
     # Add executable. Default name is the project name, version 0.1
-    add_executable(${TARGET_NAME} picogus.cpp)
+    if(PG_AUDIO_TEST_TONE)
+        add_executable(${TARGET_NAME} audio/audio_test_tone.c audio/audio_i2s_minimal.c)
+        target_compile_definitions(${TARGET_NAME} PRIVATE PG_AUDIO_TEST_TONE=1)
+    else()
+        add_executable(${TARGET_NAME} picogus.cpp)
+    endif()
     set_target_properties(${TARGET_NAME} PROPERTIES RUNTIME_OUTPUT_DIRECTORY ${CMAKE_BINARY_DIR})
     pico_set_program_version(${TARGET_NAME} ${PICOGUS_VERSION})
 
@@ -90,12 +140,23 @@ function(config_target TARGET_NAME MULTIFW)
 
     target_compile_definitions(${TARGET_NAME} PRIVATE
         USE_AUDIO_I2S=1
-        PICO_AUDIO_I2S_DATA_PIN=16
-        PICO_AUDIO_I2S_CLOCK_PIN_BASE=17
+        PICO_AUDIO_I2S_DATA_PIN=${UG_I2S_DATA_PIN}
+        PICO_AUDIO_I2S_CLOCK_PIN_BASE=${UG_I2S_CLOCK_PIN_BASE}
         PICO_AUDIO_I2S_PIO=1
         PICO_AUDIO_I2S_SM=3
         M62429_PIO=1
     )
+    if(PG_AUDIO_FMT1)
+        target_compile_definitions(${TARGET_NAME} PRIVATE PG_AUDIO_FMT1=1)
+        pico_generate_pio_header(${TARGET_NAME} ${CMAKE_CURRENT_LIST_DIR}/audio/audio_left_justified.pio)
+    endif()
+    if(UG_BOARD STREQUAL "PICOMEM1")
+        # Every mode uses the three-phase PicoMEM ISA front end instead of
+        # isa/isa_io.pio (see isa/pm_isa.pio, ultrags/ug_pm.c).
+        target_compile_definitions(${TARGET_NAME} PRIVATE UG_BOARD_PICOMEM1=1 UG_ISA_PM=1)
+        target_sources(${TARGET_NAME} PRIVATE ultrags/ug_pm.c)
+        pico_generate_pio_header(${TARGET_NAME} ${CMAKE_CURRENT_LIST_DIR}/isa/pm_isa.pio)
+    endif()
 
     if(USE_LTO)
         # Pico SDK must be patched to allow for LTO so it is not enabled by default.
@@ -222,7 +283,7 @@ function(config_target TARGET_NAME MULTIFW)
     pico_add_extra_outputs(${TARGET_NAME})
     
     # Determine which stdio drivers are available for this firmware type
-    if (SOUND_MPU)
+    if (SOUND_MPU OR UG_BOARD STREQUAL "PICOMEM1")   # PicoMEM: no UART-capable free pin
         pico_enable_stdio_uart(${TARGET_NAME} 0)
     else()
         set(HAS_STDIO_UART TRUE)
@@ -287,14 +348,23 @@ add_subdirectory(resampler)
 ################################################################################
 # Build GUS firmware
 function(build_gus TARGET_NAME MULTIFW)
-    set(USB_JOYSTICK TRUE)
-    set(SOUND_MPU TRUE)
+    if(NOT UG_BOARD STREQUAL "PICOMEM1")
+        # USB host joystick / MPU UART have no pins or use on PicoMEM.
+        set(USB_JOYSTICK TRUE)
+        set(SOUND_MPU TRUE)
+    endif()
     config_target(${TARGET_NAME} ${MULTIFW})
     pico_set_program_name(${TARGET_NAME} "picogus-gus")
+    # PicoMEM 1.x has no DRQ/DACK/TC: GUS runs with PIO DRAM loads only.
+    # (Kept in the original list position: PicoGUS link order is unchanged.)
+    set(UG_GUS_ISA_DMA_SRC isa/isa_dma.c)
+    if(UG_BOARD STREQUAL "PICOMEM1")
+        set(UG_GUS_ISA_DMA_SRC)
+    endif()
     target_sources(${TARGET_NAME} PRIVATE
         audio/volctrl.cpp
         gusplay.cpp
-        isa/isa_dma.c
+        ${UG_GUS_ISA_DMA_SRC}
         audio/audio_i2s_minimal.c
     )
     target_compile_definitions(${TARGET_NAME} PRIVATE
@@ -307,17 +377,23 @@ function(build_gus TARGET_NAME MULTIFW)
         # PSRAM_MUTEX=1
         # PSRAM_WAITDMA=1
         PSRAM_CORE0=1
-        PSRAM_PIN_CS=1
-        PSRAM_PIN_SCK=2
-        PSRAM_PIN_MOSI=3
-        PSRAM_PIN_MISO=0
+        PSRAM_PIN_CS=${UG_PSRAM_PIN_CS}
+        PSRAM_PIN_SCK=${UG_PSRAM_PIN_SCK}
+        PSRAM_PIN_MOSI=${UG_PSRAM_PIN_MOSI}
+        PSRAM_PIN_MISO=${UG_PSRAM_PIN_MISO}
+        UG_PSRAM_SCK_MHZ=${UG_PSRAM_SCK_MHZ}
         # POLLING_DMA=1
         INTERP_CLAMP=1
         # INTERP_LINEAR=1
         SCALE_22K_TO_44K=1
         # FORCE_28CH_27CH=1
     )
-    pico_generate_pio_header(${TARGET_NAME} ${CMAKE_CURRENT_LIST_DIR}/isa/isa_dma.pio)
+    if(NOT UG_BOARD STREQUAL "PICOMEM1")
+        pico_generate_pio_header(${TARGET_NAME} ${CMAKE_CURRENT_LIST_DIR}/isa/isa_dma.pio)
+    else()
+        # gusplay.cpp paces samples with a PWM slice IRQ (USB_JOYSTICK links it on PicoGUS).
+        target_link_libraries(${TARGET_NAME} hardware_pwm)
+    endif()
     target_link_libraries(${TARGET_NAME} rp2040-psram hardware_interp)
 endfunction()
 
@@ -419,9 +495,12 @@ endfunction()
 ################################################################################
 # Build AdLib firmware
 function(build_adlib TARGET_NAME MULTIFW)
-    set(USB_JOYSTICK TRUE)
-    set(USB_MOUSE TRUE)
-    set(SOUND_MPU TRUE)
+    if(NOT UG_BOARD STREQUAL "PICOMEM1")
+        # USB host / serial mouse / MPU UART have no pins or use on PicoMEM.
+        set(USB_JOYSTICK TRUE)
+        set(USB_MOUSE TRUE)
+        set(SOUND_MPU TRUE)
+    endif()
     set(SOUND_OPL TRUE)
     config_target(${TARGET_NAME} ${MULTIFW})
     pico_set_program_name(${TARGET_NAME} "picogus-adlib")
@@ -430,7 +509,9 @@ function(build_adlib TARGET_NAME MULTIFW)
         sbplay.cpp
         audio/audio_i2s_minimal.c
     )
-    target_link_libraries(${TARGET_NAME} resampler)
+    # sbplay.cpp paces samples with a PWM slice IRQ; on PicoGUS hardware_pwm
+    # arrives through USB_JOYSTICK, which PicoMEM does not build.
+    target_link_libraries(${TARGET_NAME} resampler hardware_pwm)
 endfunction()
 
 ################################################################################
@@ -624,9 +705,13 @@ function(build_ultrags TARGET_NAME MULTIFW)
     if(NOT UG_ISA_WRITE_PROFILE STREQUAL "HANDSHAKE")
         message(FATAL_ERROR "UltraGS AdLib requires HANDSHAKE for lossless queue backpressure")
     endif()
-    set(UG_ISA_FRONTEND "COMPAT" CACHE STRING "HANDSHAKE frontend: SHARED or COMPAT (separate IOW10/IOR22)")
+    set(UG_ISA_FRONTEND "COMPAT" CACHE STRING "HANDSHAKE frontend: SHARED or COMPAT (separate IOW10/IOR22); PICOMEM1 always uses PM")
     set_property(CACHE UG_ISA_FRONTEND PROPERTY STRINGS SHARED COMPAT)
-    if(NOT UG_ISA_FRONTEND MATCHES "^(SHARED|COMPAT)$")
+    if(UG_BOARD STREQUAL "PICOMEM1")
+        # Three-phase multiplexed bus: isa/pm_isa.pio + ultrags/ug_pm.c.
+        set(UG_ISA_FRONTEND "PM")
+    endif()
+    if(NOT UG_ISA_FRONTEND MATCHES "^(SHARED|COMPAT|PM)$")
         message(FATAL_ERROR "UG_ISA_FRONTEND must be SHARED or COMPAT")
     endif()
     if(UG_ISA_FRONTEND STREQUAL "COMPAT" AND NOT UG_ISA_WRITE_PROFILE STREQUAL "HANDSHAKE")
@@ -677,6 +762,9 @@ function(build_ultrags TARGET_NAME MULTIFW)
     endif()
     option(UG_LED_DIAG "Diagnostic only: GPIO25 pulse codes on Pico-based boards" OFF)
     if(UG_LED_DIAG)
+        if(UG_BOARD STREQUAL "PICOMEM1")
+            message(FATAL_ERROR "UG_LED_DIAG drives GPIO25, which belongs to the CYW43 on PICOMEM1")
+        endif()
         if(NOT UG_ISA_WRITE_PROFILE STREQUAL "HANDSHAKE")
             message(FATAL_ERROR "UG_LED_DIAG requires HANDSHAKE")
         endif()
@@ -692,6 +780,8 @@ function(build_ultrags TARGET_NAME MULTIFW)
         target_compile_definitions(${TARGET_NAME} PRIVATE UG_ISA_COMPAT_READ=1)
         target_sources(${TARGET_NAME} PRIVATE ultrags/ug_compat.c)
         pico_generate_pio_header(${TARGET_NAME} ${CMAKE_CURRENT_LIST_DIR}/ultrags/ug_compat_ior.pio)
+      elseif(UG_ISA_FRONTEND STREQUAL "PM")
+        # Defined by config_target(): UG_ISA_PM, ug_pm.c, pm_isa.pio.
       else()
         target_compile_definitions(${TARGET_NAME} PRIVATE UG_ISA_EARLY_READ=1)
         target_sources(${TARGET_NAME} PRIVATE ultrags/ug_handshake.c)
@@ -709,7 +799,8 @@ function(build_ultrags TARGET_NAME MULTIFW)
     target_link_libraries(${TARGET_NAME} hardware_interp)
     pico_set_program_name(${TARGET_NAME} "pg-ultrags")
     target_compile_definitions(${TARGET_NAME} PRIVATE SOUND_ULTRAGS=1 UG_LANES=${UG_LANES} UG_BUILD_ID="${UG_REV}" PSRAM_ASYNC=1
-        PSRAM_PIN_CS=1 PSRAM_PIN_SCK=2 PSRAM_PIN_MOSI=3 PSRAM_PIN_MISO=0)
+        PSRAM_PIN_CS=${UG_PSRAM_PIN_CS} PSRAM_PIN_SCK=${UG_PSRAM_PIN_SCK}
+        PSRAM_PIN_MOSI=${UG_PSRAM_PIN_MOSI} PSRAM_PIN_MISO=${UG_PSRAM_PIN_MISO})
     target_include_directories(${TARGET_NAME} PRIVATE ${UG_WIRE_DIR} ${CMAKE_CURRENT_LIST_DIR}/../common)
     target_sources(${TARGET_NAME} PRIVATE ${UG_WIRE_DIR}/ug_wire.h ultrags/ug_minimal.c ultrags/ug_play.cpp
         ultrags/ug_hwmap.c ultrags/ug_audio.c ultrags/ug_psram.c
@@ -745,7 +836,16 @@ if(PROJECT_TYPE STREQUAL "MULTIFW")
     endif()
     message("Multifw OPL variant: ${MULTIFW_OPL_VARIANT} → ${ADLIB_TARGET_NAME}")
 
-    set(UG_NAMES pg-gus ${ADLIB_TARGET_NAME} pg-mpu pg-psg pg-sb pg-usb pg-ultrags)
+    if(UG_BOARD STREQUAL "PICOMEM1")
+        # PicoMEM on a Sprinter: no DMA/MIDI/USB host/NE2000 use. Stable mode
+        # ids (common/picogus.h): 1 GUS, 2 AdLib, 8 UltraGS; the catalogue marks
+        # every other id as absent.
+        set(UG_NAMES pg-gus ${ADLIB_TARGET_NAME} pg-ultrags)
+        set(UG_MODES 1 2 8)
+    else()
+        set(UG_NAMES pg-gus ${ADLIB_TARGET_NAME} pg-mpu pg-psg pg-sb pg-usb pg-ultrags)
+        set(UG_MODES 1 2 3 4 5 6 8)
+    endif()
     set(UG_LINKERS)
     set(UG_FINAL)
     foreach(name IN LISTS UG_NAMES)
@@ -753,7 +853,7 @@ if(PROJECT_TYPE STREQUAL "MULTIFW")
         list(APPEND UG_FINAL ${name}-multifw)
     endforeach()
     set(UG_PACKER ${CMAKE_CURRENT_LIST_DIR}/../tools/ultrags/multifw.py)
-    set(UG_PACK_ARGS --build ${CMAKE_BINARY_DIR} --sw ${CMAKE_CURRENT_LIST_DIR} --names ${UG_NAMES})
+    set(UG_PACK_ARGS --build ${CMAKE_BINARY_DIR} --sw ${CMAKE_CURRENT_LIST_DIR} --names ${UG_NAMES} --modes ${UG_MODES})
     add_custom_command(OUTPUT ${UG_LINKERS} ${CMAKE_BINARY_DIR}/generated/multifw/layout.json
         COMMAND ${Python3_EXECUTABLE} ${UG_PACKER} layout ${UG_PACK_ARGS}
         DEPENDS ${UG_NAMES} ${UG_PACKER} multifw/fw_memmap_c2ram.ld VERBATIM)
@@ -765,6 +865,7 @@ if(PROJECT_TYPE STREQUAL "MULTIFW")
     cmake_language(CALL ${ADLIB_BUILD_FN} ${ADLIB_TARGET_NAME} FALSE)
     cmake_language(CALL ${ADLIB_BUILD_FN} ${ADLIB_TARGET_NAME}-multifw TRUE)
     add_dependencies(${ADLIB_TARGET_NAME}-multifw ${ADLIB_TARGET_NAME} generate_flash_firmware_h)
+    if(NOT UG_BOARD STREQUAL "PICOMEM1")
     build_mpu(pg-mpu FALSE)
     build_mpu(pg-mpu-multifw TRUE)
     add_dependencies(pg-mpu-multifw pg-mpu generate_flash_firmware_h)
@@ -777,6 +878,7 @@ if(PROJECT_TYPE STREQUAL "MULTIFW")
     build_usb(pg-usb FALSE)
     build_usb(pg-usb-multifw TRUE)
     add_dependencies(pg-usb-multifw pg-usb generate_flash_firmware_h)
+    endif()
 
     build_ultrags(pg-ultrags FALSE)
     build_ultrags(pg-ultrags-multifw TRUE)

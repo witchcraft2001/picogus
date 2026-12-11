@@ -3,9 +3,10 @@
 """Three build phases: placement, final-image manifest/recovery, bundle."""
 import argparse, json, struct, zlib, hashlib
 from pathlib import Path
-p=argparse.ArgumentParser(); p.add_argument('phase',choices=['layout','catalog','pack']); p.add_argument('--build',type=Path,required=True); p.add_argument('--sw',type=Path,required=True); p.add_argument('--names',nargs=7,required=True); a=p.parse_args()
+p=argparse.ArgumentParser(); p.add_argument('phase',choices=['layout','catalog','pack']); p.add_argument('--build',type=Path,required=True); p.add_argument('--sw',type=Path,required=True); p.add_argument('--names',nargs='+',required=True); p.add_argument('--modes',nargs='+',type=int,default=[1,2,3,4,5,6,8]); a=p.parse_args()
+if len(a.names)!=len(a.modes): raise SystemExit('--names/--modes length mismatch')
 b=a.build; gen=b/'generated/multifw'; gen.mkdir(parents=True,exist_ok=True)
-ids=[1,2,3,4,5,6,8]; end=0x1ff000
+ids=a.modes; end=0x1ff000   # default: PicoGUS bundle; PicoMEM passes --modes 1 2 8
 if a.phase=='layout':
     origin=0x8000; entries=[]
     for mode,name in zip(ids,a.names):

@@ -780,7 +780,9 @@ void GUS_StopDMA();
 void GUS_StartDMA();
 
 static void GUSReset(void) {
+#ifndef UG_BOARD_PICOMEM1   // Pico W: GP25 belongs to the CYW43, there is no LED pin
     gpio_xor_mask(1u << PICO_DEFAULT_LED_PIN);
+#endif
     unsigned char p_GUS_reset_reg = GUS_reset_reg;
 
     /* NTS: From the Ultrasound SDK:
@@ -1587,6 +1589,14 @@ void __force_inline process_dma(void) {
 
 
 __force_inline void GUS_StartDMA() {
+#ifdef UG_BOARD_PICOMEM1
+    // No DRQ/DACK on this board: a transfer can never start. Drop the enable
+    // bit the guest just set (as hardware does after TC) and raise neither
+    // TC nor an IRQ; the guest sees an idle DMA unit instead of a hang here.
+    GUS_DMA_Active = false;
+    myGUS.DMAControl &= 0x1FEu;
+    return;
+#endif
     if (GUS_DMA_Active) {
         // DMA already started
         return;

@@ -11,6 +11,11 @@
 /* Kept in SRAM for SWD diagnosis, without occupying SDK scratch[4..7]. */
 volatile uint32_t ug_raw_watchdog_reason, ug_raw_chip_reset;
 int main(void) {
+#ifdef PM1_PIN_IRQ
+    /* PicoMEM 1.x: IRQ through a 74LVC04, the reset pull-down on GP0 means
+     * "asserted". Release it before anything else (the image re-inits it). */
+    gpio_init(PM1_PIN_IRQ); gpio_put(PM1_PIN_IRQ,1); gpio_set_dir(PM1_PIN_IRQ,GPIO_OUT);
+#endif
     bool wd=watchdog_caused_reboot();
     ug_raw_watchdog_reason=watchdog_hw->reason;
     ug_raw_chip_reset=*(volatile uint32_t *)(VREG_AND_CHIP_RESET_BASE+VREG_AND_CHIP_RESET_CHIP_RESET_OFFSET);

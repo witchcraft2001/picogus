@@ -33,6 +33,14 @@ extern "C" {
  * Core0 counts serviced responses / WAIT releases; ignored captures are
  * not completions. No extra SM, PIO IRQ or DMA channel is used. */
 #define UG_M62429_SM   0   /* pio1 sm0 (PICOGUS_2 only) */
+/* I2S data pin; BCK = +1, LRCK = +2. PicoMEM 1.x: GP26/27/28. */
+#ifdef UG_BOARD_PICOMEM1
+#define UG_I2S_DATA_PIN 26
+#define UG_I2S_BCK_PIN  27
+#else
+#define UG_I2S_DATA_PIN 16
+#define UG_I2S_BCK_PIN  17
+#endif
 #define UG_PSRAM_SM    1   /* pio1 sm1 */
 #define UG_I2S_SM      3   /* pio1 sm3 */
 

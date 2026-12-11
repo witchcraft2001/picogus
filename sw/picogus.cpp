@@ -52,7 +52,9 @@ board_type_t BOARD_TYPE;
 psram_spi_inst_t psram_spi;
 psram_spi_inst_t* async_spi_inst;
 #endif
-#include "isa_io.pio.h"
+#ifndef UG_ISA_PM
+#include "isa_io.pio.h"   // PicoGUS pin constants; PicoMEM pins live in boards/picomem1.h
+#endif
 #ifdef UG_ISA_POSTED
 #include "ug_posted_iow.pio.h"
 #include "ultrags/ug_posted.h"
@@ -69,6 +71,8 @@ psram_spi_inst_t* async_spi_inst;
 #include "ultrags/ug_compat.h"
 #define ior_program ug_compat_ior_program
 #define ior_program_init ug_compat_ior_program_init
+#elif defined(UG_ISA_PM)
+#include "ultrags/ug_pm.h"
 #endif
 
 
@@ -247,6 +251,11 @@ static void wtvol_from_mixer(uint8_t volume) {
 
 #define IOW_PIO_SM 0
 #define IOR_PIO_SM 1
+#ifdef UG_BOARD_PICOMEM1
+#define ISA_IOW_PIN PM1_PIN_IOW
+#else
+#define ISA_IOW_PIN IOW_PIN
+#endif
 
 #ifdef UG_GS_STATUS_FAST
 #ifdef UG_ADLIB
@@ -911,6 +920,9 @@ static __attribute__((noinline)) void ug_prepare_config_scalar(void) {
 #elif defined(UG_ISA_COMPAT_READ)
 // IOR verdicts become relocated PCs for the classifier (see ug_compat.h).
 #define ISA_PIO_PUT(pio,sm,value) ug_compat_put(pio,sm,value)
+#elif defined(UG_ISA_PM)
+// PicoMEM: the PIO holds every captured cycle; core 0 answers each one.
+#define ISA_PIO_PUT(pio,sm,value) ug_pm_put(pio,sm,value)
 #else
 #define ISA_PIO_PUT(pio,sm,value) pio_sm_put(pio,sm,value)
 #endif
@@ -996,7 +1008,7 @@ static void apply_iow(uint32_t iow_read) {
                 restore_interrupts(saved);
                 if(accepted) break;
             }
-#if defined(UG_ISA_COMPAT_READ) || defined(UG_ISA_EARLY_READ)
+#if defined(UG_ISA_COMPAT_READ) || defined(UG_ISA_EARLY_READ) || defined(UG_ISA_PM)
             if(ug_handshake_failed()) return;
 #endif
             tight_loop_contents();
@@ -1314,6 +1326,11 @@ __force_inline void handle_iow(void) {
     ug_handshake_capture(IOW_PIO_SM,port,owned);
     if(!owned && port!=UG_OPL_PORT && port!=UG_OPL_PORT+1 && (port<CONTROL_PORT || port>DATA_PORT_HIGH)) { ug_iow_verdict(IO_END);return; }
     word=((uint32_t)port<<8)|ug_handshake_data(data);
+#elif defined(UG_ISA_PM)
+    // pm_iow word: D<<24 | A8..A15<<16 | A0..A7<<8. Rebuild the PicoGUS
+    // layout (A0..A9 << 8 | D) and drop DMA cycles (/AEN low) at once.
+    if(!gpio_get(PM1_PIN_AEN)) { ISA_PIO_PUT(pio0,IOW_PIO_SM,IO_END); return; }
+    word=(((word>>8)&0x3FFu)<<8)|(word>>24);
 #endif
 #ifdef UG_ISA_POSTED
     ug_posted_write(word,apply_iow);
@@ -1387,6 +1404,10 @@ __force_inline void handle_ior(void) {
             pio_sm_put(pio0,IOR_PIO_SM,IO_END);return;
         }
     }
+#elif defined(UG_ISA_PM)
+    // pm_ior word: A8..A15<<24 | A0..A7<<16; only A0..A9 are decoded.
+    uint16_t port = (pio_sm_get(pio0, IOR_PIO_SM) >> 16) & 0x3FF;
+    if(!gpio_get(PM1_PIN_AEN)) { ISA_PIO_PUT(pio0,IOR_PIO_SM,IO_END); return; }
 #else
     uint16_t port = pio_sm_get(pio0, IOR_PIO_SM) & 0x3FF;
 #endif
@@ -1719,7 +1740,12 @@ void err_blink(void) {
 }
 
 constexpr uint32_t rp2_clock = RP2_CLOCK_SPEED;
+#if defined(UG_BOARD_PICOMEM1) && defined(UG_PSRAM_SCK_MHZ)
+// Shared PSRAM/SD SPI trace: GUS follows the UltraGS SCK profile (100 or 50 MHz).
+constexpr float psram_clkdiv = (float)rp2_clock / (UG_PSRAM_SCK_MHZ * 2000.0);
+#else
 constexpr float psram_clkdiv = (float)rp2_clock / 200000.0;
+#endif
 constexpr float pwm_clkdiv = (float)rp2_clock / 22727.27;
 constexpr float iow_clkdiv = (float)rp2_clock / 183000.0;
 
@@ -1741,6 +1767,16 @@ static constexpr uint pwm_slice_num = 4; // slices 0-3 are taken by USB joystick
 #include "hardware/structs/xip_ctrl.h"
 int main()
 {
+#ifdef UG_BOARD_PICOMEM1
+    // First thing, before clocks and the 250 ms settle: IRQ released, and
+    // the SD card deselected on the SPI bus it shares with the PSRAM.
+    gpio_init(PM1_PIN_IRQ); gpio_put(PM1_PIN_IRQ,1); gpio_set_dir(PM1_PIN_IRQ,GPIO_OUT);
+    gpio_init(PM1_PIN_SD_CS); gpio_put(PM1_PIN_SD_CS,1); gpio_set_dir(PM1_PIN_SD_CS,GPIO_OUT);
+    // Bus control pads idle before the PIO owns them: no WAIT, address mux on.
+    gpio_init(PM1_PIN_IOCHRDY); gpio_put(PM1_PIN_IOCHRDY,0); gpio_set_dir(PM1_PIN_IOCHRDY,GPIO_OUT);
+    gpio_init(PM1_PIN_AS); gpio_put(PM1_PIN_AS,0); gpio_set_dir(PM1_PIN_AS,GPIO_OUT);
+    gpio_init(PM1_PIN_RD); gpio_put(PM1_PIN_RD,1); gpio_set_dir(PM1_PIN_RD,GPIO_OUT);
+#endif
     busy_wait_ms(250);
     overclock_370mhz();
 #ifdef ASYNC_UART
@@ -1768,6 +1804,13 @@ int main()
 #endif
     hw_clear_bits(&xip_ctrl_hw->ctrl, XIP_CTRL_EN_BITS);
 
+#ifdef UG_BOARD_PICOMEM1
+    // Pico W on PicoMEM: GP25/GP29 belong to the CYW43, so no ADC probe and
+    // no LED. The board is fixed at compile time.
+    DBG_PUTS("Running on PicoMEM 1.x");
+    LED_PIN = 0;
+    BOARD_TYPE = PICO_BASED;
+#else
     // Determine board type. GPIO 29 is grounded on PicoGUS v2.0, and on a Pico, it's VSYS/3 (~1.666V)
     // GPIO 25 must be high to read GPIO 29 on the Pico W
     gpio_init(25);
@@ -1802,6 +1845,7 @@ int main()
         BOARD_TYPE = PICOGUS_2;
     }
     gpio_set_mask(LED_PIN);
+#endif
 #ifdef SOUND_ULTRAGS
     ug_led_diag_init(BOARD_TYPE==PICO_BASED);
 #endif
@@ -1823,9 +1867,11 @@ int main()
 #endif // M62429_PIO
     }
 
+#ifndef UG_BOARD_PICOMEM1
     gpio_init(IRQ_PIN);
     gpio_set_dir(IRQ_PIN, GPIO_OUT);
     gpio_set_drive_strength(IRQ_PIN, GPIO_DRIVE_STRENGTH_12MA);
+#endif
 
 #ifdef SOUND_MPU
     DBG_PUTS("Initing MIDI UART...");
@@ -1943,11 +1989,17 @@ extern void PIC_DeActivateIRQ(void);
     multicore_launch_core1(&play_usb);
 #endif // USBONLY
 
-#ifdef SOUND_ULTRAGS
+#if defined(SOUND_ULTRAGS) && !defined(UG_BOARD_PICOMEM1)
     gpio_init(21); gpio_put(21,0); gpio_set_dir(21,GPIO_OUT);
     /* Launch after core0 finishes the PIO program registry below. */
 #endif
 
+#ifdef UG_BOARD_PICOMEM1
+    // The multiplexer needs no ADS latch dance: RD=1/AS=0 (idle) is applied
+    // by ug_pm_isa_init() together with IOCHRDY off. Only drop pulls here.
+    for(int i=PM1_PIN_AD0; i<PM1_PIN_AD0+12; ++i) gpio_disable_pulls(i);
+    gpio_disable_pulls(PM1_PIN_AEN);
+#else
     for(int i=AD0_PIN; i<(AD0_PIN + 10); ++i) {
         gpio_disable_pulls(i);
     }
@@ -1967,6 +2019,7 @@ extern void PIC_DeActivateIRQ(void);
     DBG_PUTS("Starting ISA bus PIO...");
     // gpio_set_drive_strength(ADS_PIN, GPIO_DRIVE_STRENGTH_12MA);
     gpio_set_slew_rate(ADS_PIN, GPIO_SLEW_RATE_FAST);
+#endif
 
 #ifdef UG_ISA_EARLY_READ
     static_assert(sizeof(ug_handshake_ior_program_instructions)==64,"shared ISA program must fit32 words");
@@ -1992,6 +2045,29 @@ extern void PIC_DeActivateIRQ(void);
     while(!ug_handshake_guard_ready()) tight_loop_contents();
     pio_set_sm_mask_enabled(pio0,3u,true);
     ug_led_diag_stage(UG_LED_RUNNING);
+#elif defined(UG_ISA_PM)
+    // PicoMEM three-phase bus: 13 + 15 words on pio0, SM0 = IOW, SM1 = IOR.
+    // Integer divider 2 (185 MHz at 370 MHz): even PIO clocks, so every mux
+    // phase gets the same settle time (see pm_isa.pio).
+    constexpr float pm_isa_clkdiv=2.0f;
+    unsigned pm_iow_offset,pm_ior_offset;
+    ug_pm_isa_init(pm_isa_clkdiv,&pm_iow_offset,&pm_ior_offset);
+#ifdef UG_ADLIB
+    ug_opl_alarm_init();
+#endif
+#ifdef SOUND_ULTRAGS
+    ug_led_diag_stage(UG_LED_WAIT_CORE1);
+    multicore_launch_core1(&play_ultrags);
+    while(!ug_handshake_guard_ready()) tight_loop_contents();
+#else
+    // GUS / AdLib started core 1 above; play_gus()/play_adlib() arm the
+    // IOCHRDY fuse there first (independent of core 0, as for UltraGS).
+    while(!ug_handshake_guard_ready()) tight_loop_contents();
+#endif
+    ug_pm_isa_enable();
+#ifdef SOUND_ULTRAGS
+    ug_led_diag_stage(UG_LED_RUNNING);
+#endif
 #else
 #ifdef SOUND_ULTRAGS
     hard_assert(pio_can_add_program(pio0,&iow_program));
@@ -2096,7 +2172,7 @@ extern void PIC_DeActivateIRQ(void);
     ug_handshake_poll();
 #endif
 #endif
-        if (queueReboot && !ug_config_busy(&ug_cfg) && gpio_get(IOW_PIN) &&
+        if (queueReboot && !ug_config_busy(&ug_cfg) && gpio_get(ISA_IOW_PIN) &&
 #ifdef UG_ISA_POSTED
             pio_sm_is_rx_fifo_empty(pio0,IOW_PIO_SM)
 #else

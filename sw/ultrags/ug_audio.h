@@ -49,7 +49,12 @@ unsigned ug_audio_bufs_pending(void);
 void ug_audio_finish(void);
 
 static inline uint32_t ug_audio_pack_frame(int16_t left, int16_t right) {
+#if PG_AUDIO_FMT1
+    /* Left-justified PIO uses the legacy FIFO layout, with WS=1 for left. */
+    return ((uint32_t)(uint16_t)right << 16) | (uint16_t)left;
+#else
     return ((uint32_t)(uint16_t)left << 16) | (uint16_t)right;
+#endif
 }
 
 /* Producer side (core1 mainline): returns index of a free buffer to fill,

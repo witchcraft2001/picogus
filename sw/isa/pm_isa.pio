@@ -1,0 +1,135 @@
+;  SPDX-License-Identifier: GPL-2.0-or-later
+;  Copyright (C) 2026  Sprinter PicoMEM port of the PicoGUS ISA front end.
+;
+;  PicoMEM 1.x three-phase multiplexed ISA bus.  Pins (boards/picomem1.h):
+;    GP8..15   AD0..7   A0..A7 | A8..A15 | D0..D7, selected by AS and RD
+;    GP16..19  MR MW IOR IOW   while AS=0   (A16..A19 while AS=1)
+;    GP20      RD      1 = address mux drives GP8..15, 0 = data buffer
+;    GP21      AS      0 = low address + strobes, 1 = high address
+;    GP22      IOCHRDY inverted open drain: 1 = WAIT
+;    GP1       /AEN    1 = normal cycle (checked by core 0, not here)
+;
+;  Side-set (2 bits, optional) = RD:AS on GP20:GP21 as one value, bit1 = AS:
+;    0b01 idle   AS=0 RD=1  A0..A7 + strobes visible, GP8..15 inputs
+;    0b11 high   AS=1 RD=1  A8..A15 visible (strobes read A18/A19 here!)
+;    0b00 data   AS=0 RD=0  D0..D7 visible, strobes visible
+;
+;  Timing at the integer divider 2 (185 MHz PIO, 5.4 ns per clock): WAIT is
+;  raised about 4 PIO clocks after the strobe pad (sync + wait + jmp + set),
+;  ~30-35 ns at ISA level with the 257 and U9 delays. Every mux phase gets at
+;  least 4 clocks (21 ns, minus the 2-sysclk input synchronizer) to settle.
+;
+;  WAIT is raised unconditionally as soon as a strobe falls:
+;  the Sprinter stops sampling IOCHRDY roughly 105 ns after the strobe in
+;  Turbo, and the PIO has no mask/AND to classify an address by then.  Core 0
+;  decides ownership and answers every captured cycle:
+;    IOW: IO_END(0)            release          (foreign / fast write)
+;         IO_WAIT(!=0), IO_END release after the slow part
+;    IOR: IO_END(0)            release, no data
+;         IO_WAIT(!=0), 0xFF00|byte  drive byte, release WAIT, wait strobe end
+;  Both SMs idle with the same pins; while one drives the high-address phase
+;  the other sees A18/A19 on its strobe pin, so each checks AS (jmp pin) after
+;  the strobe edge and ignores that phantom.  Cycles never overlap on the bus.
+;
+;  The side-set value is applied once per instruction; stalling instructions
+;  (out/wait) carry none so the idle SM never fights the active one.
+
+.define public PM_AD0_PIN    8
+.define public PM_IOR_PIN    18
+.define public PM_IOW_PIN    19
+.define public PM_RD_PIN     20
+.define public PM_AS_PIN     21
+.define public PM_IOCHRDY_PIN 22
+
+; 13 instructions
+.program pm_iow
+.side_set 2 opt
+restart:
+    set pins, 0 side 0b01          ; drop WAIT, mux back to A0..A7 + strobes
+idle:
+    wait 1 gpio PM_IOW_PIN         ; strobe high (also true at start-up)
+    wait 0 gpio PM_IOW_PIN         ; /IOW falls
+    jmp pin idle                   ; AS=1: A19 seen from the IOR SM, not /IOW
+    set pins, 1                    ; WAIT, unconditionally
+    in pins, 8 side 0b11 [3]       ; A0..A7, switch to A8..A15
+    nop [3]                        ; AS=1 must outlast the other SM's jmp pin (phantom filter)
+    in pins, 8 side 0b00 [3]       ; A8..A15, switch to data (257 off, 3245 on)
+    nop [3]                        ; data phase: 8 clocks before sampling D0..D7
+    in pins, 8 side 0b01           ; D0..D7, autopush 24 bits, mux back
+    out x, 32                      ; verdict from core 0
+    jmp !x restart                 ; 0: nothing slow to do, release
+    out null, 32                   ; second word (IO_END) after the slow part
+    ; wraps to restart
+
+% c-sdk {
+static inline void pm_iow_program_init(PIO pio, uint sm, uint offset, float clkdiv) {
+    pio_sm_config c = pm_iow_program_get_default_config(offset);
+    sm_config_set_in_pins(&c, PM_AD0_PIN);
+    /* shift right, autopush 24: word = D<<24 | A8..15<<16 | A0..7<<8 */
+    sm_config_set_in_shift(&c, true, true, 24);
+    sm_config_set_out_shift(&c, true, true, 32);
+    sm_config_set_clkdiv(&c, clkdiv);
+    sm_config_set_sideset_pins(&c, PM_RD_PIN);
+    sm_config_set_set_pins(&c, PM_IOCHRDY_PIN, 1);
+    sm_config_set_jmp_pin(&c, PM_AS_PIN);
+    pio_sm_init(pio, sm, offset, &c);
+}
+%}
+
+; 15 instructions
+.program pm_ior
+.side_set 2 opt
+restart:
+    set pins, 0 side 0b01          ; drop WAIT, mux back to A0..A7 + strobes
+idle:
+    wait 1 gpio PM_IOR_PIN
+    wait 0 gpio PM_IOR_PIN         ; /IOR falls
+    jmp pin idle                   ; AS=1: A18 seen from the IOW SM, not /IOR
+    set pins, 1                    ; WAIT, unconditionally
+    in pins, 8 side 0b11 [3]       ; A0..A7, switch to A8..A15
+    nop [3]                        ; AS=1 must outlast the other SM's jmp pin (phantom filter)
+    in pins, 8 side 0b00           ; A8..A15, autopush 16: word = A8..15<<24 | A0..7<<16
+    out x, 32                      ; verdict
+    jmp !x restart                 ; 0: not ours (or DMA), release
+    out pins, 8                    ; data byte into the output latch
+    out pindirs, 8                 ; 0xFF: drive D0..D7
+    set pins, 0                    ; data valid: let the host go on
+    wait 1 gpio PM_IOR_PIN         ; /IOR rises
+    out pindirs, 8                 ; 0x00: tri-state, mux restored at restart
+    ; wraps to restart
+
+% c-sdk {
+static inline void pm_ior_program_init(PIO pio, uint sm, uint offset, float clkdiv) {
+    pio_sm_config c = pm_ior_program_get_default_config(offset);
+    sm_config_set_in_pins(&c, PM_AD0_PIN);
+    /* shift right, autopush 16: word = A8..15<<24 | A0..7<<16 */
+    sm_config_set_in_shift(&c, true, true, 16);
+    sm_config_set_out_pins(&c, PM_AD0_PIN, 8);
+    /* OUT PINS 8 + OUT PINDIRS 8 + OUT PINDIRS 8 = one 24-bit word */
+    sm_config_set_out_shift(&c, true, true, 24);
+    sm_config_set_clkdiv(&c, clkdiv);
+    sm_config_set_sideset_pins(&c, PM_RD_PIN);
+    sm_config_set_set_pins(&c, PM_IOCHRDY_PIN, 1);
+    sm_config_set_jmp_pin(&c, PM_AS_PIN);
+    pio_sm_init(pio, sm, offset, &c);
+}
+%}
+
+% c-sdk {
+/* Shared pad setup, once, before either SM is enabled. Every output starts
+ * idle: IOCHRDY off, AS=0, RD=1, data pins inputs. */
+static inline void pm_isa_pins_init(PIO pio) {
+    /* PIO-side levels and directions first, then switch the pad function:
+     * main() already drives the same idle levels through SIO, so the
+     * handover is glitch-free. */
+    pio_sm_set_pins_with_mask(pio, 0, 1u << PM_RD_PIN,
+                              (1u << PM_RD_PIN) | (1u << PM_AS_PIN) | (1u << PM_IOCHRDY_PIN));
+    pio_sm_set_consecutive_pindirs(pio, 0, PM_AD0_PIN, 8, false);
+    pio_sm_set_consecutive_pindirs(pio, 0, PM_IOR_PIN, 2, false);
+    pio_sm_set_consecutive_pindirs(pio, 0, PM_RD_PIN, 3, true);
+    for (uint pin = PM_AD0_PIN; pin < PM_AD0_PIN + 8; ++pin) pio_gpio_init(pio, pin);
+    pio_gpio_init(pio, PM_RD_PIN);
+    pio_gpio_init(pio, PM_AS_PIN);
+    pio_gpio_init(pio, PM_IOCHRDY_PIN);
+}
+%}

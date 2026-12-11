@@ -213,7 +213,9 @@ void saveSettings(const Settings* settings)
     // clock while core1 writes Flash: configuration reads have no early wait.
     // RP2040 ROM flash_exit_xip uses SSI /6 (61.7MHz at 370MHz); boot2 on
     // picogus2 restores /4 (92.5MHz). Neither needs a clk_sys/PLL change.
-#if defined(SOUND_ULTRAGS) && PICO_RP2040
+#if (defined(SOUND_ULTRAGS) || defined(UG_BOARD_PICOMEM1)) && PICO_RP2040
+    // PicoMEM (all modes): a clock drop would slow the PIO WAIT past the
+    // Sprinter's ~105 ns IOCHRDY window for cycles arriving during SAVE.
     _Static_assert(PICO_FLASH_SPI_CLKDIV >= 4 && !(PICO_FLASH_SPI_CLKDIV & 1),
                    "ULTRAGS SAVE requires the supported Flash divider");
     _Static_assert(RP2_CLOCK_SPEED * 1000u / PICO_FLASH_SPI_CLKDIV <= 133000000u &&
@@ -230,7 +232,7 @@ void saveSettings(const Settings* settings)
     DBG_PUTCHAR('/');
     flash_range_program(SETTINGS_SECTOR, data, FLASH_PAGE_SIZE);
     restore_interrupts(ints);
-#if !(defined(SOUND_ULTRAGS) && PICO_RP2040)
+#if !((defined(SOUND_ULTRAGS) || defined(UG_BOARD_PICOMEM1)) && PICO_RP2040)
     overclock_370mhz();
 #endif
     DBG_PRINTF("settings saved");

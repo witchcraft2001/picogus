@@ -16,7 +16,7 @@
  *  51 Franklin Street, Fifth Floor, Boston, MA 02110-1301, USA.
  */
 #include <hardware/clocks.h>
-#include <audio_i2s.pio.h>
+#include "audio_serial_format.h"
 #include "audio_i2s_minimal.h"
 
 #define audio_pio __CONCAT(pio, PICO_AUDIO_I2S_PIO)
@@ -36,16 +36,10 @@ void audio_i2s_minimal_setup(const audio_i2s_config_t *config, uint32_t sample_r
     uint8_t sm = config->pio_sm;
     pio_sm_claim(audio_pio, sm);
 
-    const struct pio_program *program =
-#if PICO_AUDIO_I2S_CLOCK_PINS_SWAPPED
-        &audio_i2s_swapped_program
-#else
-        &audio_i2s_program
-#endif
-        ;
+    const struct pio_program *program = &PG_AUDIO_PROGRAM;
     uint offset = pio_add_program(audio_pio, program);
 
-    audio_i2s_program_init(audio_pio, sm, offset, config->data_pin, config->clock_pin_base);
+    PG_AUDIO_PROGRAM_INIT(audio_pio, sm, offset, config->data_pin, config->clock_pin_base);
 
     uint32_t system_clock_frequency = clock_get_hz(clk_sys);
     uint32_t divider = system_clock_frequency * 4 / sample_rate; // avoid arithmetic overflow

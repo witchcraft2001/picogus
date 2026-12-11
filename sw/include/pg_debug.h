@@ -20,6 +20,9 @@
 
 /* ---- Fatal error output: always active, bypasses printf ---- */
 static inline void _pg_err_puts(const char *s) {
+#ifndef PICO_DEFAULT_UART_TX_PIN
+    (void)s;    /* board without a usable UART (PicoMEM 1.x) */
+#else
     uart_inst_t *uart = uart0;
     if (!uart_is_enabled(uart)) {
         uart_init(uart, PICO_DEFAULT_UART_BAUD_RATE);
@@ -27,6 +30,7 @@ static inline void _pg_err_puts(const char *s) {
     }
     uart_puts(uart, s);
     uart_puts(uart, "\r\n");
+#endif
 }
 #define ERR_PUTS(s) _pg_err_puts(s)
 

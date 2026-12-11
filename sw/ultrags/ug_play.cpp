@@ -17,6 +17,8 @@
 #include "hardware/irq.h"
 #if defined(UG_ISA_EARLY_READ) || defined(UG_ISA_COMPAT_READ)
 #include "ug_handshake.h"
+#elif defined(UG_ISA_PM)
+#include "ug_pm.h"
 #endif
 extern void ug_board_maintenance(void);
 static ug_psram_t ps;
@@ -30,7 +32,7 @@ void ug_save_prepare(void) {
     dma_channel_abort(UG_DMA_I2S0); dma_channel_abort(UG_DMA_I2S1);
     pio_sm_set_enabled(pio1,UG_I2S_SM,false);
     pio_sm_clear_fifos(pio1,UG_I2S_SM);
-    pio_sm_set_pins_with_mask(pio1,UG_I2S_SM,0,1u<<16);
+    pio_sm_set_pins_with_mask(pio1,UG_I2S_SM,0,1u<<UG_I2S_DATA_PIN);
 }
 void ug_save_restore(void) {
     if(!audio_up) return;
@@ -48,13 +50,13 @@ volatile ug_psram_attempt ug_psram_attempts[2];
 volatile unsigned ug_psram_attempt_count;
 extern board_type_t BOARD_TYPE;
 void play_ultrags(void) {
-#if defined(UG_ISA_EARLY_READ) || defined(UG_ISA_COMPAT_READ)
+#if defined(UG_ISA_EARLY_READ) || defined(UG_ISA_COMPAT_READ) || defined(UG_ISA_PM)
     ug_handshake_guard_core1();
 #endif
     ug_hw_claim_audio(); ug_hw_claim_psram_sm();
     spi_divider=(float)clock_get_hz(clk_sys)/(UG_PSRAM_SCK_MHZ*2000000.0f);
     uint8_t audio_error=0;
-    if(ug_audio_init(pio1,UG_I2S_SM,UG_DMA_I2S0,UG_DMA_I2S1,16,17,UG_AUDIO_RATE)) audio_error=3;
+    if(ug_audio_init(pio1,UG_I2S_SM,UG_DMA_I2S0,UG_DMA_I2S1,UG_I2S_DATA_PIN,UG_I2S_BCK_PIN,UG_AUDIO_RATE)) audio_error=3;
     else { audio_up=true; ug_audio_start(); }
     ug_storage_bind(&ps,get_rand_64());
     ug_memory_job_t startup={};

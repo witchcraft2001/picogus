@@ -27,7 +27,9 @@
 extern psram_spi_inst_t psram_spi;
 */
 
+#ifndef UG_BOARD_PICOMEM1
 #include "isa_dma.pio.h"
+#endif
 
 #ifdef __cplusplus
 extern "C" {
@@ -40,6 +42,22 @@ typedef struct dma_inst {
     bool invertMsb;
 } dma_inst_t;
 
+#ifdef UG_BOARD_PICOMEM1
+/* PicoMEM 1.x has no DRQ/DACK/TC lines: ISA DMA cannot be offered. These are
+ * inert stand-ins so shared GUS code builds; GUS_StartDMA() refuses to start
+ * a transfer on this board, so none of them is reached with a live transfer. */
+static inline dma_inst_t DMA_init(PIO pio, uint sm, irq_handler_t dma_isr) {
+    (void)dma_isr; dma_inst_t d = { pio, sm, 0, false }; return d;
+}
+static inline dma_inst_t DMA_multi_init(PIO pio, uint sm, irq_handler_t dma_isr) {
+    return DMA_init(pio, sm, dma_isr);
+}
+static inline void DMA_Start_Write(dma_inst_t* dma) { (void)dma; }
+static inline uint32_t DMA_Complete_Write(dma_inst_t* dma) { (void)dma; return 0; }
+static inline void DMA_Cancel_Write(dma_inst_t* dma) { (void)dma; }
+static inline void DMA_Multi_Start_Write(dma_inst_t* dma, uint32_t n) { (void)dma; (void)n; }
+static inline void DMA_Multi_Set_Push_Threshold(dma_inst_t* dma, uint32_t t) { (void)dma; (void)t; }
+#else
 dma_inst_t DMA_init(PIO pio, uint sm, irq_handler_t dma_isr);
 dma_inst_t DMA_multi_init(PIO pio, uint sm, irq_handler_t dma_isr);
 
@@ -72,6 +90,7 @@ __force_inline extern void DMA_Multi_Set_Push_Threshold(dma_inst_t* dma, uint32_
                     push_thresh << PIO_SM0_SHIFTCTRL_PUSH_THRESH_LSB,
                     PIO_SM0_SHIFTCTRL_PUSH_THRESH_BITS);
 }
+#endif /* UG_BOARD_PICOMEM1 */
 
 // Nanosecond-accurate DMA interval dithering.
 // Alternates between floor and ceil microsecond intervals so the average
