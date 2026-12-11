@@ -62,6 +62,7 @@ gs_second:
     set y, 27                  ; 00BB
     jmp x!=y submit
     jmp owned
+public classifier_end:
 % c-sdk {
 static inline void ug_handshake_sm_init(PIO pio,uint sm,uint offset,bool read,float clkdiv) {
     pio_sm_config c=ug_handshake_ior_program_get_default_config(offset);

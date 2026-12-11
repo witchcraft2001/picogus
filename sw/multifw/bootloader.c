@@ -16,15 +16,21 @@ int main(void) {
      * "asserted". Release it before anything else (the image re-inits it). */
     gpio_init(PM1_PIN_IRQ); gpio_put(PM1_PIN_IRQ,1); gpio_set_dir(PM1_PIN_IRQ,GPIO_OUT);
 #endif
-    bool wd=watchdog_caused_reboot();
     ug_raw_watchdog_reason=watchdog_hw->reason;
     ug_raw_chip_reset=*(volatile uint32_t *)(VREG_AND_CHIP_RESET_BASE+VREG_AND_CHIP_RESET_CHIP_RESET_OFFSET);
     uint32_t request=watchdog_hw->scratch[3];
     watchdog_hw->scratch[3]=0;
+    static const ug_image recovery=UG_RECOVERY;
+#ifdef UG_FIXED_MODE
+    // A one-mode bundle also boots over settings from a regular Multifw card.
+    ug_boot b=ug_boot_select((const uint8_t *)XIP_BASE,0x200000,&recovery,
+        UG_RECOVERY_MODE,false,&request,UG_FIXED_MODE,true);
+#else
     const Settings *s=(const Settings *)(XIP_BASE+UG_SETTINGS_OFFSET);
     bool valid=s->magic==SETTINGS_MAGIC && s->version>=1 && s->version<=SETTINGS_VERSION;
-    static const ug_image recovery=UG_RECOVERY;
-    ug_boot b=ug_boot_select((const uint8_t *)XIP_BASE,0x200000,&recovery,wd,&request,valid?s->startupMode:1,valid);
+    ug_boot b=ug_boot_select((const uint8_t *)XIP_BASE,0x200000,&recovery,
+        UG_RECOVERY_MODE,watchdog_caused_reboot(),&request,valid?s->startupMode:UG_RECOVERY_MODE,valid);
+#endif
     watchdog_hw->scratch[0]=UG_HANDOFF_MAGIC;
     watchdog_hw->scratch[1]=(b.requested&255)|((uint32_t)b.active<<8)|((uint32_t)b.result<<16)|0x01000000u;
     watchdog_hw->scratch[2]=b.verified;

@@ -13,9 +13,44 @@
 #include "hardware/sync.h"
 #include "pico/stdlib.h"
 #include "ug_handshake_ior.pio.h"
+#ifdef UG_PICOW_NE2000
+#include "ne2000/ug_picow_net.h"
+#include "../../common/picogus.h"
+#endif
 enum { GUARD_PERIOD_US=100,GUARD_HOLD_US=10000 };
 static unsigned program_offset,completions;
 static uint16_t current_base,current_alias,captured_port[2];
+#ifdef UG_PICOW_NE2000
+static uint16_t current_net;
+
+static void patch_picow_ports(volatile uint32_t *words, unsigned offset,
+                              uint16_t base, uint16_t alias, uint16_t net, bool gs) {
+    /* Match CONFIG before handing the capture to the ARM. All three
+     * CONFIG ports share the 32-port 1C0h block. Unused offsets get
+     * IO_END, without changing CONFIG state or driving read data. */
+    enum { CLASSIFIER = ug_handshake_ior_offset_gs_compare };
+    _Static_assert(ug_handshake_ior_offset_classifier_end - CLASSIFIER == 10,
+                   "Pico W requires ten classifier instructions");
+    const unsigned slot = offset + CLASSIFIER;
+    const unsigned owned = offset + ug_handshake_ior_offset_owned;
+    const unsigned submit = offset + ug_handshake_ior_offset_submit;
+    words[offset + ug_handshake_ior_offset_base_compare] = pio_encode_set(pio_y, base >> 5);
+    // When bulk alias is unused, keep the early OPL block as in COMPAT.
+    words[offset + ug_handshake_ior_offset_alias_compare] =
+        pio_encode_set(pio_y, (alias == SF_NET_DISABLED ? 0x380 : alias) >> 5);
+    words[slot] = pio_encode_set(pio_y, CONTROL_PORT >> 5);
+    words[slot + 1] = pio_encode_jmp_x_ne_y(slot + 3);
+    words[slot + 2] = pio_encode_jmp(owned);
+    words[slot + 3] = net == SF_NET_DISABLED ? pio_encode_jmp(slot + 6) : pio_encode_set(pio_y, net >> 5);
+    words[slot + 4] = pio_encode_jmp_x_ne_y(slot + 6);
+    words[slot + 5] = pio_encode_jmp(owned);
+    words[slot + 6] = gs ? pio_encode_set(pio_y, 0xa0 >> 5) : pio_encode_jmp(submit);
+    words[slot + 7] = pio_encode_jmp_x_ne_y(submit);
+    // GS is the only low block that needs extra write mux settling.
+    words[slot + 8] = pio_encode_set(pio_x, 19);
+    words[slot + 9] = pio_encode_jmp(owned);
+}
+#endif
 enum { IO_END=0 };
 #define IO_WAIT UINT32_MAX
 static bool current_gs,configured,captured_owned[2],waiting[2],read_ignored;
@@ -106,7 +141,14 @@ void ug_handshake_put(unsigned sm,uint32_t word) {
 }
 bool ug_handshake_sync_ports(uint16_t base,uint16_t alias,bool gs) {
     if(ug_handshake_failed()) return false;
-    if(configured && base==current_base && alias==current_alias && gs==current_gs) return true;
+#ifdef UG_PICOW_NE2000
+    uint16_t net=ug_picow_net_base();
+#endif
+    if(configured && base==current_base && alias==current_alias && gs==current_gs
+#ifdef UG_PICOW_NE2000
+       && net==current_net
+#endif
+    ) return true;
     ug_handshake_poll();
     unsigned pc=pio_sm_get_pc(pio0,1)-program_offset;
     /* The following host cycle may have entered the classifier while this
@@ -127,9 +169,14 @@ bool ug_handshake_sync_ports(uint16_t base,uint16_t alias,bool gs) {
     if(pc!=ug_handshake_ior_offset_restart && pc!=ug_handshake_ior_offset_idle && pc!=ug_handshake_ior_offset_parked) {
         release_bus(UG_LED_MAP_PC);return false;
     }
+#ifdef UG_PICOW_NE2000
+    patch_picow_ports(pio0->instr_mem,program_offset,base,alias,net,gs);
+    current_net=net;
+#else
     pio0->instr_mem[program_offset+ug_handshake_ior_offset_base_compare]=pio_encode_set(pio_y,base>>5);
     pio0->instr_mem[program_offset+ug_handshake_ior_offset_alias_compare]=pio_encode_set(pio_y,(alias==0xffff?base:alias)>>5);
     pio0->instr_mem[program_offset+ug_handshake_ior_offset_gs_compare]=gs?pio_encode_set(pio_y,5):pio_encode_jmp(program_offset+ug_handshake_ior_offset_submit);
+#endif
     __dmb();current_base=base;current_alias=alias;current_gs=gs;configured=true;return true;
 }
 void ug_handshake_init(unsigned offset,uint16_t base,uint16_t alias,bool gs) {

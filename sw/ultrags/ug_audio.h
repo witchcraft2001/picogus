@@ -69,15 +69,12 @@ const ug_audio_stats *ug_audio_get_stats(void);
 uint32_t ug_audio_divider_q8(void);   /* SM clkdiv, Q8 */
 uint32_t ug_audio_lrclk_hz(void);     /* derived sample rate */
 
+/* Idle maintenance only. Pause both DMA channels before stopping the SM.
+ * Resume after restoring the SM clock and FIFO. */
+void ug_audio_suspend_idle(void);
+void ug_audio_resume_idle(void);
+
 #ifdef __cplusplus
 }
 #endif
 #endif /* UG_AUDIO_H */
-#ifdef __cplusplus
-extern "C" {
-#endif
-/* Idle maintenance only: channels must be aborted before returning ownership. */
-void ug_audio_resume_idle(void);
-#ifdef __cplusplus
-}
-#endif

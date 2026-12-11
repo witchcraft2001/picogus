@@ -9,6 +9,7 @@ void ug_minimal_init(void);
 void ug_minimal_transport_fault(void);
 bool ug_minimal_idle(void);
 bool ug_minimal_gs_idle(void);
+bool ug_minimal_work_pending(void);
 bool ug_minimal_port(uint16_t port);
 /* Decode once on the core0 bus path, then pass the logical register through.
  * The port-taking entry points remain as compatibility wrappers. */

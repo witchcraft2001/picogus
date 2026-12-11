@@ -38,6 +38,15 @@ static struct { PIO pio; uint off, len; const char *name; } progs[8];
 static unsigned n_progs;
 static int psram_tx_seen = -1, psram_rx_seen = -1, psram_async_seen = -1;
 
+#ifdef UG_PICOW_NE2000
+bool ug_hw_picow_resources_ok(bool active) {
+    return pio_sm_is_claimed(pio1, 0) == active &&
+           !pio_sm_is_claimed(pio1, 2) &&
+           dma_channel_is_claimed(6) == active &&
+           dma_channel_is_claimed(7) == active;
+}
+#endif
+
 void ug_hw_claim_isa(void) {
     pio_sm_claim(pio0, UG_IOW_SM);
     pio_sm_claim(pio0, UG_IOR_SM);

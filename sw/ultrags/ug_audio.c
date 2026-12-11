@@ -33,6 +33,7 @@ static unsigned next_completion;
 
 static PIO a_pio;
 static uint a_sm, a_ch0, a_ch1;
+static dma_channel_config a_config[2];
 static uint32_t a_divider_q8;
 static ug_audio_stats stats;
 
@@ -113,6 +114,7 @@ int ug_audio_init(PIO pio, uint sm, uint dma0, uint dma1,
         channel_config_set_read_increment(&c, true);
         channel_config_set_write_increment(&c, false);
         channel_config_set_chain_to(&c, ch_of(i ^ 1));
+        a_config[i] = c;
         dma_channel_configure(ch, &c, &pio->txf[sm], zero_frame,
                               UG_AUDIO_FRAMES, false);
     }
@@ -218,6 +220,19 @@ uint32_t ug_audio_lrclk_hz(void) {
     return a_divider_q8 ? (clock_get_hz(clk_sys) * 4u) / a_divider_q8 : 0;
 }
 
+void ug_audio_suspend_idle(void) {
+    irq_set_enabled(DMA_IRQ_0,false);
+    /* An active peer may complete between two aborts. Disable both
+     * channels first so a late chain trigger cannot restart either. */
+    for(unsigned i=0;i<2;++i) {
+        dma_channel_config paused=a_config[i];
+        channel_config_set_enable(&paused,false);
+        dma_channel_set_config(ch_of(i),&paused,false);
+    }
+    dma_channel_abort(a_ch0);
+    dma_channel_abort(a_ch1);
+}
+
 void ug_audio_resume_idle(void) {
     /* Both channels were aborted by maintenance. No completion IRQ will
      * release their old buffers: return all ownership before rearming zero. */
@@ -228,9 +243,12 @@ void ug_audio_resume_idle(void) {
     next_completion=0;
     for(unsigned i=0;i<2;++i) {
         uint ch=ch_of(i);
+        dma_channel_acknowledge_irq0(ch);
         dma_channel_set_read_addr(ch,zero_frame,false);
         dma_channel_set_trans_count(ch,UG_AUDIO_FRAMES,false);
+        dma_channel_set_config(ch,&a_config[i],false);
     }
     dma_channel_start(a_ch0);
+    irq_set_enabled(DMA_IRQ_0,true);
     restore_interrupts(irq_state);
 }

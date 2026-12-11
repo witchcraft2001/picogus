@@ -32,11 +32,12 @@ struct pio_program { unsigned length; bool id; };
 typedef struct { uint32_t ints0; } mock_dma_hw;
 extern mock_dma_hw mock_dma;
 #define dma_hw (&mock_dma)
-typedef struct { uint chain; } dma_channel_config;
+typedef struct { uint chain; bool enabled; } dma_channel_config;
 extern const uint32_t *mock_dma_src[12];
 extern unsigned mock_starts[12], mock_counts[12], mock_tail_steps, mock_waits;
 extern unsigned mock_read_calls, mock_write_calls, mock_async_calls, mock_max_read, mock_max_write;
 extern bool mock_irq_enabled, mock_irq_disabled;
+extern bool mock_dma_finish_peer_on_abort;
 extern uint8_t mock_memory[8u<<20];
 extern pthread_mutex_t *mock_last_mutex;
 extern uint32_t mock_capacity, mock_alias_mask, mock_now;
@@ -93,6 +94,7 @@ void channel_config_set_transfer_data_size(dma_channel_config *c, uint size);
 void channel_config_set_read_increment(dma_channel_config *c, bool inc);
 void channel_config_set_write_increment(dma_channel_config *c, bool inc);
 void channel_config_set_chain_to(dma_channel_config *c, uint ch);
+void channel_config_set_enable(dma_channel_config *c, bool enabled);
 void dma_channel_configure(uint ch, dma_channel_config *c, uint32_t *dst,
                            const uint32_t *src, uint n, bool start);
 void dma_channel_set_read_addr(uint ch, const void *src, bool start);

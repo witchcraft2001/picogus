@@ -1,0 +1,198 @@
+--- a/src/cyw43_ll.c
++++ b/src/cyw43_ll.c
+@@ -626,15 +626,7 @@
+     uint8_t reserved[2];
+ };
+
+-// buf must be writable and have:
+-//  - SDPCM_HEADER_LEN bytes at the start for writing the headers
+-//  - readable data at the end for padding to get to 64 byte alignment
+-static int cyw43_sdpcm_send_common(cyw43_int_t *self, uint32_t kind, size_t len, uint8_t *buf) {
+-    // validate args
+-    if (kind != CONTROL_HEADER && kind != DATA_HEADER) {
+-        return CYW43_FAIL_FAST_CHECK(-CYW43_EINVAL);
+-    }
+-
++static int cyw43_sdpcm_wait_for_credit(cyw43_int_t *self) {
+     cyw43_ll_bus_sleep((void *)self, false);
+
+     // Wait until we are allowed to send
+@@ -656,23 +648,11 @@
+             size_t res_len;
+             uint8_t *res_buf;
+             int ret = cyw43_ll_sdpcm_poll_device(self, &res_len, &res_buf);
+-            if (ret != -1) {
+-                // CYW43_WARN("STALL(%u;%u-%u): got %d, %u\n", self->wlan_flow_control, self->wwd_sdpcm_packet_transmit_sequence_number, self->wwd_sdpcm_last_bus_data_credit, ret, res_len);
+-            }
+-            /*
+-            if (ret == CONTROL_HEADER) {
+-                // it seems that res_len is always the length of the argument in buf
+-                memmove(buf, res_buf, len < res_len ? len : res_len);
+-                return;
+-            } else*/
+             if (ret == ASYNCEVENT_HEADER) {
+                 cyw43_cb_process_async_event(self, cyw43_ll_parse_async_event(res_len, res_buf));
+             } else if (ret == DATA_HEADER) {
+-                // Don't process it due to possible reentrancy issues (eg sending another ETH as part of the reception)
+-                // printf("STALL: not processing ethernet packet\n");
+-                // cyw43_tcpip_process_ethernet(self, res_len, res_buf);
+-            } else if (ret >= 0) {
+-                // printf("cyw43_do_ioctl: got unexpected packet %d\n", ret);
++                // The raw receive callback only queues the frame.
++                cyw43_cb_process_ethernet(self->cb_data, res_len >> 31, res_len & 0x7fffffff, res_buf);
+             }
+             if (!self->wlan_flow_control && self->wwd_sdpcm_last_bus_data_credit != self->wwd_sdpcm_packet_transmit_sequence_number) {
+                 // CYW43_WARN("STALL(%u;%u-%u): done in %u us\n", self->wlan_flow_control, self->wwd_sdpcm_packet_transmit_sequence_number, self->wwd_sdpcm_last_bus_data_credit, (unsigned int)(cur_us - start_us));
+@@ -684,6 +664,17 @@
+             }
+             CYW43_SDPCM_SEND_COMMON_WAIT;
+         }
++    }
++    return 0;
++}
++
++// buf must be writable and have:
++//  - SDPCM_HEADER_LEN bytes at the start for writing the headers
++//  - readable data at the end for padding to get to 64 byte alignment
++static int cyw43_sdpcm_send_common(cyw43_int_t *self, uint32_t kind, size_t len, uint8_t *buf) {
++    // validate args
++    if (kind != CONTROL_HEADER && kind != DATA_HEADER) {
++        return CYW43_FAIL_FAST_CHECK(-CYW43_EINVAL);
+     }
+
+     size_t size = SDPCM_HEADER_LEN + len;
+@@ -701,10 +692,12 @@
+     header->reserved[0] = 0;
+     header->reserved[1] = 0;
+
+-    self->wwd_sdpcm_packet_transmit_sequence_number += 1;
+-
+-    // padding is taken from junk at end of buffer
+-    return cyw43_write_bytes(self, WLAN_FUNCTION, 0, CYW43_WRITE_BYTES_PAD(size), buf);
++    size_t padded_size = CYW43_WRITE_BYTES_PAD(size);
++    memset(buf + size, 0, padded_size - size);
++    int ret = cyw43_write_bytes(self, WLAN_FUNCTION, 0, padded_size, buf);
++    // The Pico W SPI driver can fail before writing the WLAN FIFO.
++    if (!ret) self->wwd_sdpcm_packet_transmit_sequence_number += 1;
++    return ret;
+ }
+
+ struct ioctl_header_t {
+@@ -754,26 +747,33 @@
+         return CYW43_FAIL_FAST_CHECK(-CYW43_EINVAL);
+     }
+
++    // IOCTL arguments can already alias spid_buf (CLM, iovars and setup).
++    // Keep them outside the receive buffer while waiting for bus credit.
++    // This profile serializes all SDPCM operations on the radio core.
++    static _Alignas(4) uint8_t request[sizeof(self->spid_buf)];
++    if (len) memcpy(request + SDPCM_HEADER_LEN + 16, buf, len);
++    int ret = cyw43_sdpcm_wait_for_credit(self);
++    if (ret != 0) {
++        return ret;
++    }
++
+     self->wwd_sdpcm_requested_ioctl_id += 1;
+     uint32_t flags = ((((uint32_t)self->wwd_sdpcm_requested_ioctl_id) << CDCF_IOC_ID_SHIFT) & CDCF_IOC_ID_MASK)
+         | kind | (iface << CDCF_IOC_IF_SHIFT);
+
+     // create header
+-    struct ioctl_header_t *header = (void *)&self->spid_buf[SDPCM_HEADER_LEN];
++    struct ioctl_header_t *header = (void *)&request[SDPCM_HEADER_LEN];
+     header->cmd = cmd;
+     header->len = len & 0xffff;
+     header->flags = flags;
+     header->status = 0;
+
+-    // copy in payload
+-    memmove(self->spid_buf + SDPCM_HEADER_LEN + 16, buf, len);
+-
+     // do transfer
+     CYW43_VDEBUG("Sending cmd %s (%u) len %u flags %u status %u\n", ioctl_cmd_name(header->cmd), header->cmd, header->len, header->flags, header->status);
+     if (header->cmd == WLC_SET_VAR || header->cmd == WLC_GET_VAR) {
+-        CYW43_VDEBUG("%s %s\n", ioctl_cmd_name(header->cmd), (const char *)buf);
+-    }
+-    return cyw43_sdpcm_send_common(self, CONTROL_HEADER, 16 + len, self->spid_buf);
++        CYW43_VDEBUG("%s %s\n", ioctl_cmd_name(header->cmd), (const char *)(request + SDPCM_HEADER_LEN + 16));
++    }
++    return cyw43_sdpcm_send_common(self, CONTROL_HEADER, 16 + len, request);
+ }
+
+ struct sdpcm_bdc_header_t {
+@@ -788,6 +788,13 @@
+
+     if (SDPCM_HEADER_LEN + 2 + sizeof(struct sdpcm_bdc_header_t) + len > sizeof(self->spid_buf)) {
+         return CYW43_FAIL_FAST_CHECK(-CYW43_EINVAL);
++    }
++
++    // Polling for credit receives into spid_buf. Stage the outgoing frame
++    // only after the wait so an incoming packet cannot overwrite it.
++    int ret = cyw43_sdpcm_wait_for_credit(self);
++    if (ret != 0) {
++        return ret;
+     }
+
+     // create header
+@@ -810,6 +817,8 @@
+     return cyw43_sdpcm_send_common(self, DATA_HEADER, 6 + len, self->spid_buf);
+ }
+
++enum { SDPCM_IOCTL_REJECTED = -1001 };
++
+ static int sdpcm_process_rx_packet(cyw43_int_t *self, uint8_t *buf, size_t *out_len, uint8_t **out_buf) {
+     const struct sdpcm_header_t *header = (const void *)buf;
+     if (header->size != (~header->size_com & 0xffff)) {
+@@ -847,16 +856,13 @@
+
+     switch (header->channel_and_flags & 0x0f) {
+         case CONTROL_HEADER: {
+-            if (header->size < SDPCM_HEADER_LEN + IOCTL_HEADER_LEN) {
++            if (header->header_length < SDPCM_HEADER_LEN ||
++                header->size < header->header_length + IOCTL_HEADER_LEN) {
+                 // packet too small, just ignore it
+                 CYW43_DEBUG("Ignoring too small control packet\n");
+                 return -5;
+             }
+             const struct ioctl_header_t *ioctl_header = (const void *)&buf[header->header_length];
+-
+-            // TODO need to handle errors and pass them up
+-            // if (ioctl_header->status != 0 || (ioctl_header->flags & 0xffff) != 0)
+-            // printf("CTRL HDR %lx %lx %lx %d\n", ioctl_header->cmd, ioctl_header->len, ioctl_header->flags, 2000 - ioctl_header->status);
+
+             uint16_t id = (ioctl_header->flags & CDCF_IOC_ID_MASK) >> CDCF_IOC_ID_SHIFT;
+             if (id != self->wwd_sdpcm_requested_ioctl_id) {
+@@ -864,6 +870,7 @@
+                 CYW43_DEBUG("Ignoring packet with wrong id %d != %d\n", id, self->wwd_sdpcm_requested_ioctl_id);
+                 return -6;
+             }
++            if (ioctl_header->status) return SDPCM_IOCTL_REJECTED;
+             // TODO extract and check/use the interface number from ioctl_header->flags
+             // at this point the packet matches the last request sent and can be processed
+             #pragma GCC diagnostic push
+@@ -1195,8 +1202,10 @@
+             }
+             #endif
+             // it seems that res_len is always the length of the argument in buf
+-            memmove(buf, res_buf, len < res_len ? len : res_len);
++            if (len) memmove(buf, res_buf, len < res_len ? len : res_len);
+             return 0;
++        } else if (ret == SDPCM_IOCTL_REJECTED) {
++            return -CYW43_EIO;
+         } else if (ret == ASYNCEVENT_HEADER) {
+             cyw43_cb_process_async_event(self, cyw43_ll_parse_async_event(res_len, res_buf));
+         } else if (ret == DATA_HEADER) {
+@@ -2066,9 +2075,11 @@
+     opts->home_time = -1;
+     opts->channel_num = 0;
+     opts->channel_list[0] = 0;
+-    cyw43_write_iovar_n(self, "escan", sizeof(cyw43_wifi_scan_options_t), opts, WWD_STA_INTERFACE);
+-
+-    return 0;
++    static const char name[] = "escan";
++    uint8_t buf[sizeof(name) + sizeof(*opts)];
++    memcpy(buf, name, sizeof(name));
++    memcpy(buf + sizeof(name), opts, sizeof(*opts));
++    return cyw43_do_ioctl(self, SDPCM_SET, WLC_SET_VAR, sizeof(buf), buf, WWD_STA_INTERFACE);
+ }
+
+ int cyw43_ll_wifi_join(cyw43_ll_t *self_in, size_t ssid_len, const uint8_t *ssid, size_t key_len, const uint8_t *key, uint32_t auth_type, const uint8_t *bssid, uint32_t channel) {

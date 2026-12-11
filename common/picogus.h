@@ -85,6 +85,7 @@ static const char *modenames[9] = {
 #define CMD_WIFIPASS   0x52 // WiFi password
 #define CMD_WIFIAPPLY  0x53 // apply WiFi settings
 #define CMD_WIFISTAT   0x54 // WiFi status
+#define CMD_WIFISCAN   0x55 // WiFi scan (Pico W UltraGS)
 
 #define CMD_CDPORT     0x60 // CD base port
 #define CMD_CDSTATUS   0x61 // Get CD image command status

@@ -8,6 +8,7 @@ const uint32_t *mock_dma_src[12];
 unsigned mock_starts[12], mock_counts[12], mock_tail_steps, mock_waits;
 unsigned mock_read_calls, mock_write_calls, mock_async_calls, mock_max_read, mock_max_write;
 bool mock_irq_enabled, mock_irq_disabled;
+bool mock_dma_finish_peer_on_abort;
 uint8_t mock_memory[8u<<20];
 pthread_mutex_t *mock_last_mutex;
 uint32_t mock_capacity=8u<<20, mock_alias_mask=0xffffffff, mock_now;
@@ -37,7 +38,7 @@ void mock_reset(void) {
     memset(mock_starts,0,sizeof(mock_starts)); memset(mock_counts,0,sizeof(mock_counts));
     mock_tail_steps=mock_waits=0;
     mock_read_calls=mock_write_calls=mock_async_calls=mock_max_read=mock_max_write=0;
-    mock_irq_enabled=mock_irq_disabled=false;
+    mock_irq_enabled=mock_irq_disabled=mock_dma_finish_peer_on_abort=false;
 }
 uint32_t save_and_disable_interrupts(void) { uint32_t old=mock_irq_disabled; mock_irq_disabled=true; return old; }
 void restore_interrupts(uint32_t old) { mock_irq_disabled=old; }
@@ -58,20 +59,38 @@ uint pio_get_dreq(PIO p,uint sm,bool tx) { (void)p;(void)tx;return sm; }
 void dma_channel_claim(uint ch) { assert(ch<12 && !dma_claims[ch]); dma_claims[ch]=true; }
 bool dma_channel_is_claimed(uint ch) { return dma_claims[ch]; }
 static bool audio_dma_busy[2];
-static unsigned dma_chain[12];
+static dma_channel_config dma_config[12];
+static void finish_audio_dma(unsigned ch) {
+    audio_dma_busy[ch]=false; mock_counts[ch]=0;
+    unsigned peer=dma_config[ch].chain;
+    if(peer<2 && peer!=ch && mock_counts[peer] && dma_config[peer].enabled)
+        audio_dma_busy[peer]=true;
+    mock_dma.ints0|=1u<<ch;
+}
 bool dma_channel_is_busy(uint ch) { return ch<2?audio_dma_busy[ch]:mock_dma_stuck; }
-void dma_channel_abort(uint ch) { if(ch<2) audio_dma_busy[ch]=false; mock_tail_steps=0; }
+void dma_channel_abort(uint ch) {
+    if(ch<2) {
+        audio_dma_busy[ch]=false;
+        if(mock_dma_finish_peer_on_abort && audio_dma_busy[ch^1u]) {
+            mock_dma_finish_peer_on_abort=false;
+            finish_audio_dma(ch^1u);
+        }
+    }
+    mock_tail_steps=0;
+}
 void dma_channel_acknowledge_irq0(uint ch) { mock_dma.ints0&=~(1u<<ch); }
-dma_channel_config dma_channel_get_default_config(uint ch) { dma_channel_config c={ch};return c; }
+dma_channel_config dma_channel_get_default_config(uint ch) { return (dma_channel_config){ch,true}; }
 void channel_config_set_dreq(dma_channel_config *c,uint d) { (void)c;(void)d; }
 void channel_config_set_transfer_data_size(dma_channel_config *c,uint s) { (void)c;assert(s==32); }
 void channel_config_set_read_increment(dma_channel_config *c,bool b) { (void)c;assert(b); }
 void channel_config_set_write_increment(dma_channel_config *c,bool b) { (void)c;assert(!b); }
 void channel_config_set_chain_to(dma_channel_config *c,uint ch) { c->chain=ch; }
-void dma_channel_configure(uint ch,dma_channel_config *c,uint32_t *dst,const uint32_t *src,uint n,bool start) { (void)dst;assert(!start);mock_dma_src[ch]=src;mock_counts[ch]=n;dma_chain[ch]=c->chain; if(ch<2) audio_dma_busy[ch]=false; }
+void channel_config_set_enable(dma_channel_config *c,bool enabled) { c->enabled=enabled; }
+void dma_channel_set_config(uint ch,const dma_channel_config *c,bool start) { assert(!start);dma_config[ch]=*c; }
+void dma_channel_configure(uint ch,dma_channel_config *c,uint32_t *dst,const uint32_t *src,uint n,bool start) { (void)dst;assert(!start);mock_dma_src[ch]=src;mock_counts[ch]=n;dma_channel_set_config(ch,c,false); if(ch<2) audio_dma_busy[ch]=false; }
 void dma_channel_set_read_addr(uint ch,const void *src,bool start) { assert(!start);mock_dma_src[ch]=src; }
 void dma_channel_set_trans_count(uint ch,uint n,bool start) { assert(!start);mock_counts[ch]=n; }
-void dma_channel_start(uint ch) { mock_starts[ch]++; if(ch<2) audio_dma_busy[ch]=true; }
+void dma_channel_start(uint ch) { mock_starts[ch]++; if(ch<2) { assert(dma_config[ch].enabled);audio_dma_busy[ch]=true; } }
 void dma_irqn_set_channel_enabled(uint irq,uint ch,bool en) { assert(irq==0 && ch<2 && en); }
 void irq_set_exclusive_handler(uint irq,void (*f)(void)) { assert(irq==0);irq_handler=f; }
 void irq_set_priority(uint irq,uint p) { assert(irq==0 && p==0x40); }
@@ -82,9 +101,7 @@ uint32_t clock_get_hz(uint clk) { (void)clk;return 370000000; }
 void audio_i2s_program_init(PIO p,uint sm,uint off,uint data,uint clock) { (void)off;(void)data;(void)clock;p->enabled[sm]=false; }
 void mock_complete(unsigned ch) {
     assert(mock_irq_enabled && !mock_irq_disabled);
-    audio_dma_busy[ch]=false; mock_counts[ch]=0;
-    unsigned peer=dma_chain[ch]; if(peer<2 && peer!=ch && mock_counts[peer]) audio_dma_busy[peer]=true;
-    mock_dma.ints0|=1u<<ch; irq_handler();
+    finish_audio_dma(ch); irq_handler();
 }
 void mock_complete_mask(unsigned mask) {
     assert(mock_irq_enabled && !mock_irq_disabled);

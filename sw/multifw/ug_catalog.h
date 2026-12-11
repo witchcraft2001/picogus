@@ -29,7 +29,8 @@ uint8_t ug_catalog_validate(const uint8_t *catalog, bool runtime);
 uint8_t ug_catalog_resolve(const uint8_t *catalog, uint32_t mode, ug_image *out);
 uint8_t ug_image_validate(const uint8_t *flash, size_t size, const ug_image *image);
 ug_boot ug_boot_select(const uint8_t *flash, size_t size, const ug_image *recovery,
-                      bool watchdog, uint32_t *request, uint8_t persisted, bool settings_valid);
+                      uint8_t recovery_mode, bool watchdog, uint32_t *request,
+                      uint8_t persisted, bool settings_valid);
 bool ug_handoff(uint32_t magic, uint32_t packed, uint32_t verified, uint8_t active,
                 uint8_t *result, uint32_t *checked);
 #ifdef __cplusplus

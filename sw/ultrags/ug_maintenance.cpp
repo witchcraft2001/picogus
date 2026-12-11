@@ -51,7 +51,9 @@ void ug_maintenance_poll(void) {
     saveSettings(&ug_cfg.save_snapshot);
     /* flash_range_program restores XIP. Read back before disabling it again. */
     bool ok=!memcmp((const void *)(XIP_BASE+UG_SETTINGS_OFFSET),&ug_cfg.save_snapshot,sizeof(Settings));
+#ifndef UG_PICOW_NE2000
     hw_clear_bits(&xip_ctrl_hw->ctrl,XIP_CTRL_EN_BITS);
+#endif
 #ifdef SOUND_ULTRAGS
     ug_save_restore();
 #endif

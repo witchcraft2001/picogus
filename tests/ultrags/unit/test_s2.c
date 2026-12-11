@@ -39,30 +39,42 @@ int main(int argc,char **argv){
  seal(cat); assert(ug_crc32("123456789",9)==0xcbf43926);
  assert(!ug_catalog_validate(cat,false));ug_image recovery;assert(!ug_catalog_resolve(cat,1,&recovery));
  for(unsigned wd=0;wd<2;wd++)for(unsigned requested=0;requested<10;requested++){
-  uint32_t r=requested;ug_boot b=ug_boot_select(mock_flash,sizeof(mock_flash),&recovery,wd,&r,8,true);
+  uint32_t r=requested;ug_boot b=ug_boot_select(mock_flash,sizeof(mock_flash),&recovery,1,wd,&r,8,true);
   assert(!r&&!b.safe);unsigned want=wd&&requested?requested:8;
   assert(b.active==(want==7||want==9?1:want));assert(b.result==(want==7?6:want==9?1:0));
  }
- uint32_t r=8;ug_boot b=ug_boot_select(mock_flash,sizeof(mock_flash),&recovery,true,&r,8,false);assert(b.active==8&&!b.result);
- r=8;b=ug_boot_select(mock_flash,sizeof(mock_flash),&recovery,false,&r,1,false);assert(b.result==4&&b.active==1&&!r);
+ uint32_t r=8;ug_boot b=ug_boot_select(mock_flash,sizeof(mock_flash),&recovery,1,true,&r,8,false);assert(b.active==8&&!b.result);
+ r=8;b=ug_boot_select(mock_flash,sizeof(mock_flash),&recovery,1,false,&r,1,false);assert(b.result==4&&b.active==1&&!r);
  uint8_t saved[148];memcpy(saved,cat,148);
- for(unsigned byte=0;byte<148;byte++){cat[byte]^=1;r=8;b=ug_boot_select(mock_flash,sizeof(mock_flash),&recovery,true,&r,1,true);assert(b.result==5&&b.active==1&&!r);cat[byte]^=1;}
- mock_flash[0x9c00]^=1;r=8;b=ug_boot_select(mock_flash,sizeof(mock_flash),&recovery,true,&r,1,true);assert(b.result==2&&b.active==1);
- mock_flash[0x8000]^=1;r=8;b=ug_boot_select(mock_flash,sizeof(mock_flash),&recovery,true,&r,1,true);assert(b.safe&&b.result==2);mock_flash[0x8000]^=1;mock_flash[0x9c00]^=1;
+ for(unsigned byte=0;byte<148;byte++){cat[byte]^=1;r=8;b=ug_boot_select(mock_flash,sizeof(mock_flash),&recovery,1,true,&r,1,true);assert(b.result==5&&b.active==1&&!r);cat[byte]^=1;}
+ mock_flash[0x9c00]^=1;r=8;b=ug_boot_select(mock_flash,sizeof(mock_flash),&recovery,1,true,&r,1,true);assert(b.result==2&&b.active==1);
+ mock_flash[0x8000]^=1;r=8;b=ug_boot_select(mock_flash,sizeof(mock_flash),&recovery,1,true,&r,1,true);assert(b.safe&&b.result==2);mock_flash[0x8000]^=1;mock_flash[0x9c00]^=1;
  const uint32_t badsp[]={0,0x20000000,0x20042008,0x20041001};
- for(unsigned i=0;i<4;i++){ug_put32(mock_flash+0x9d00,badsp[i]);ug_put32(cat+16+7*16+12,ug_crc32(mock_flash+0x9c00,1024));seal(cat);r=8;b=ug_boot_select(mock_flash,sizeof(mock_flash),&recovery,true,&r,1,true);assert(b.result==3&&b.active==1);}
+ for(unsigned i=0;i<4;i++){ug_put32(mock_flash+0x9d00,badsp[i]);ug_put32(cat+16+7*16+12,ug_crc32(mock_flash+0x9c00,1024));seal(cat);r=8;b=ug_boot_select(mock_flash,sizeof(mock_flash),&recovery,1,true,&r,1,true);assert(b.result==3&&b.active==1);}
  image(cat,8,0x9c00);seal(cat);
  const uint32_t badpc[]={0,0x10009d08,0x10007fff,0x1000a001};
- for(unsigned i=0;i<4;i++){ug_put32(mock_flash+0x9d04,badpc[i]);ug_put32(cat+16+7*16+12,ug_crc32(mock_flash+0x9c00,1024));seal(cat);r=8;b=ug_boot_select(mock_flash,sizeof(mock_flash),&recovery,true,&r,1,true);assert(b.result==3&&b.active==1&&!r);}
+ for(unsigned i=0;i<4;i++){ug_put32(mock_flash+0x9d04,badpc[i]);ug_put32(cat+16+7*16+12,ug_crc32(mock_flash+0x9c00,1024));seal(cat);r=8;b=ug_boot_select(mock_flash,sizeof(mock_flash),&recovery,1,true,&r,1,true);assert(b.result==3&&b.active==1&&!r);}
  image(cat,8,0x9c00);seal(cat);
- r=8;b=ug_boot_select(NULL,0,&recovery,true,&r,1,true);assert(b.safe&&b.result==5&&!r);
+ r=8;b=ug_boot_select(NULL,0,&recovery,1,true,&r,1,true);assert(b.safe&&b.result==5&&!r);
  /* Faults with freshly sealed catalog CRC must fail semantic validation. */
  memcpy(saved,cat,148);
  cat[32]=1;seal(cat);assert(ug_catalog_validate(cat,false)==5);memcpy(cat,saved,148);
  ug_put32(cat+36,0x8000);seal(cat);assert(ug_catalog_validate(cat,false)==5);memcpy(cat,saved,148);
  ug_put32(cat+20,0x7c00);seal(cat);assert(ug_catalog_validate(cat,false)==5);memcpy(cat,saved,148);
  ug_image bad_recovery=recovery;bad_recovery.offset=UG_SETTINGS_OFFSET;
- cat[0]^=1;r=8;b=ug_boot_select(mock_flash,sizeof(mock_flash),&bad_recovery,true,&r,1,true);assert(b.safe&&b.result==5&&!r);cat[0]^=1;
+ cat[0]^=1;r=8;b=ug_boot_select(mock_flash,sizeof(mock_flash),&bad_recovery,1,true,&r,1,true);assert(b.safe&&b.result==5&&!r);cat[0]^=1;
+ /* The Pico W bundle has a single CRC-verified UltraGS image and recovery
+  * must report that image's mode, including when the catalogue is damaged. */
+ ug_image solo;assert(!ug_catalog_resolve(cat,8,&solo));memcpy(saved,cat,148);
+ for(unsigned i=0;i<7;++i)memset(cat+17+i*16,0,15);
+ seal(cat);assert(!ug_catalog_validate(cat,false));
+ r=1;b=ug_boot_select(mock_flash,sizeof(mock_flash),&solo,8,false,&r,8,true);
+ assert(!b.safe&&!b.result&&b.requested==8&&b.active==8&&b.verified==256&&!r);
+ r=1;b=ug_boot_select(mock_flash,sizeof(mock_flash),&solo,8,true,&r,8,true);
+ assert(!b.safe&&b.result==6&&b.active==8&&b.verified==256&&!r);
+ cat[0]^=1;r=0;b=ug_boot_select(mock_flash,sizeof(mock_flash),&solo,8,false,&r,8,true);
+ assert(!b.safe&&b.result==5&&b.active==8&&b.verified==256);
+ memcpy(cat,saved,148);
  uint8_t result;uint32_t checked;
  assert(ug_handoff(UG_HANDOFF_MAGIC,0x01000808,256,8,&result,&checked)&&!result&&checked==256);
  assert(!ug_handoff(UG_HANDOFF_MAGIC,0x01000108,256,8,&result,&checked)&&result==7&&!checked);

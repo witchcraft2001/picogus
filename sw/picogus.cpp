@@ -64,6 +64,9 @@ psram_spi_inst_t* async_spi_inst;
 #ifdef UG_ISA_EARLY_READ
 #include "ug_handshake_ior.pio.h"
 #include "ultrags/ug_handshake.h"
+#ifdef UG_PICOW_NE2000
+#include "ne2000/ug_picow_net.h"
+#endif
 #define ior_program ug_handshake_ior_program
 #define ior_program_init ug_handshake_ior_program_init
 #elif defined(UG_ISA_COMPAT_READ)
@@ -280,6 +283,9 @@ const char* firmware_string = PICO_PROGRAM_NAME " v" PICO_PROGRAM_VERSION_STRING
 #endif
 
 static uint8_t basePort_low;
+#ifdef UG_PICOW_NE2000
+static bool net_base_low_discarded;
+#endif
 static uint8_t mouseSensitivity_low;
 static uint8_t picogus_dataLatch_low;
 #ifdef UG_ISA_POSTED
@@ -300,6 +306,17 @@ __force_inline void select_picogus(uint8_t value) {
     if (ug_config_selector(value)) return;
 #ifdef UG_ISA_POSTED
     if(posted_config_blocked()) return;
+#endif
+#ifdef UG_PICOW_NE2000
+    if (value == CMD_NE2KPORT) {
+        basePort_low=0;
+        net_base_low_discarded=ug_config_busy(&ug_cfg);
+        return;
+    }
+    if (value >= CMD_WIFISSID && value <= CMD_WIFISCAN) {
+        sf_net_select(value);
+        return;
+    }
 #endif
     if (ug_config_busy(&ug_cfg)) return;
 #ifdef UG_ISA_POSTED
@@ -399,7 +416,8 @@ __force_inline void select_picogus(uint8_t value) {
     case CMD_HWTYPE: // Hardware version
         break;
     case CMD_FLASH: // Firmware write mode
-#ifdef UG_ISA_POSTED
+#if defined(UG_ISA_POSTED) || defined(UG_PICOW_NE2000)
+        // The legacy updater stops core 1 even during an active radio transfer.
         ug_cfg.result=0x14; control_active=false;
 #else
         pico_firmware_start();
@@ -414,6 +432,13 @@ __force_inline void select_picogus(uint8_t value) {
 __force_inline void write_picogus_low(uint8_t value) {
 #ifdef UG_ISA_POSTED
     if(posted_config_blocked()) return;
+#endif
+#ifdef UG_PICOW_NE2000
+    if (sel_reg==CMD_NE2KPORT) {
+        net_base_low_discarded=ug_config_busy(&ug_cfg);
+        if (!net_base_low_discarded) basePort_low=value;
+        return;
+    }
 #endif
     if (ug_config_busy(&ug_cfg)) return;
     if (ug_config_selector(sel_reg) || (sel_reg==CMD_OPLPORT && ug_cfg.active==8)) { ug_config_write(&ug_cfg,false,value,ug_runtime_idle()); return; }
@@ -438,7 +463,18 @@ __force_inline void write_picogus_high(uint8_t value) {
 #ifdef UG_ISA_POSTED
     if(posted_config_blocked()) return;
 #endif
-    if (ug_config_busy(&ug_cfg)) return;
+    if (ug_config_busy(&ug_cfg)) {
+#ifdef UG_PICOW_NE2000
+        sf_net_discard_write(sel_reg);
+#endif
+        return;
+    }
+#ifdef UG_PICOW_NE2000
+    if (sel_reg >= CMD_WIFISSID && sel_reg <= CMD_WIFISCAN) {
+        sf_net_cfg_write(&settings, sel_reg, value);
+        return;
+    }
+#endif
     if (ug_config_selector(sel_reg) || (sel_reg==CMD_OPLPORT && ug_cfg.active==8) || sel_reg==CMD_BOOTMODE || sel_reg==CMD_SAVE) {
         bool idle=sel_reg==CMD_UG_GS_ALIASES?ug_runtime_gs_idle():ug_runtime_idle();
 #ifdef UG_ISA_POSTED
@@ -557,9 +593,20 @@ __force_inline void write_picogus_high(uint8_t value) {
         sermouse_set_sensitivity(settings.Mouse.sensitivity);
 #endif
         break;
-    case CMD_NE2KPORT: // NE2000 Base port
-        settings.NE2K.basePort = (value || basePort_low) ? ((value << 8) | basePort_low) : 0xFFFF;
+    case CMD_NE2KPORT: { // NE2000 Base port
+        const uint16_t base = (value || basePort_low) ? ((value << 8) | basePort_low) : 0xFFFF;
+#ifdef UG_PICOW_NE2000
+        if (net_base_low_discarded ||
+            !ug_picow_net_base_valid(base, settings.UltraGS.basePort, settings.UltraGS.bulkAlias)) {
+            ug_cfg.result=2;
+            break;
+        }
+        sf_net_set_base(base);
+        ug_cfg.result=0;
+#endif
+        settings.NE2K.basePort = base;
         break;
+    }
     case CMD_WIFISSID:
         settings.WiFi.ssid[cur_write++] = value;
         break;
@@ -662,11 +709,18 @@ __force_inline void write_picogus_high(uint8_t value) {
 #else
         if (!ug_runtime_idle()) { ug_cfg.result=5; break; }
 #endif
+#ifdef UG_PICOW_NE2000
+        if (!sf_net_reset_profile()) { ug_cfg.result=5; break; }
+#endif
         getDefaultSettings(&settings);
+#ifdef UG_PICOW_NE2000
+        sf_net_set_base(settings.NE2K.basePort);
+        ug_cfg.result=0;
+#endif
         processSettings();
         break;
     case CMD_FLASH: // Firmware write
-#ifdef UG_ISA_POSTED
+#if defined(UG_ISA_POSTED) || defined(UG_PICOW_NE2000)
         ug_cfg.result=0x14; /* Unsupported in the bounded posted front-end. */
 #else
         pico_firmware_write(value);
@@ -676,6 +730,9 @@ __force_inline void write_picogus_high(uint8_t value) {
 }
 
 __force_inline uint8_t read_picogus_low(void) {
+#ifdef UG_PICOW_NE2000
+    if (sel_reg == CMD_WIFISCAN) return 0x53;
+#endif
     if (ug_config_selector(sel_reg) || (sel_reg==CMD_OPLPORT && ug_cfg.active==8)) return ug_config_read(&ug_cfg,false);
     switch (sel_reg) {
     case CMD_GUSPORT: // GUS Base port
@@ -704,6 +761,10 @@ __force_inline uint8_t read_picogus_low(void) {
 }
 
 __force_inline uint8_t read_picogus_high(void) {
+#ifdef UG_PICOW_NE2000
+    if (sel_reg == CMD_WIFISCAN) return sf_net_scan_read();
+    if (sel_reg == CMD_WIFISTAT) return sf_net_status_read();
+#endif
     if (ug_config_selector(sel_reg) || (sel_reg==CMD_OPLPORT && ug_cfg.active==8)) return ug_config_read(&ug_cfg,true);
     uint8_t ret;
     switch (sel_reg) {
@@ -830,7 +891,7 @@ __force_inline uint8_t read_picogus_high(void) {
     case CMD_HWTYPE: // Hardware version
         return BOARD_TYPE;
     case CMD_FLASH:
-#ifdef UG_ISA_POSTED
+#if defined(UG_ISA_POSTED) || defined(UG_PICOW_NE2000)
         return PICO_FIRMWARE_ERROR;
 #else
         // Get status of firmware write
@@ -959,8 +1020,10 @@ static void ug_opl_alarm_init(void) {
 static inline void ug_iow_verdict(uint32_t value) {
 #ifndef UG_ISA_POSTED
 #ifdef UG_ISA_EARLY_READ
+#ifndef UG_PICOW_NE2000
     // Publish a changed native map to PIO before acknowledging the write.
     if (value==IO_END && !ug_handshake_sync_ports(settings.UltraGS.basePort,settings.UltraGS.bulkAlias,ug_config_aliases(&ug_cfg))) return;
+#endif
 #elif defined(UG_ISA_COMPAT_READ)
     if (value==IO_END && !ug_compat_sync_ports(settings.UltraGS.basePort,settings.UltraGS.bulkAlias,ug_config_aliases(&ug_cfg))) return;
 #endif
@@ -995,6 +1058,13 @@ static void apply_iow(uint32_t iow_read) {
     // native-port decoding. Its address never depends on Ultra GS settings.
     int native_reg=-1;
     if (port >= CONTROL_PORT && port <= DATA_PORT_HIGH) goto config_iow;
+#ifdef UG_PICOW_NE2000
+    if ((port & ~31u) == settings.NE2K.basePort) {
+        sf_net_write(port & 31, (uint8_t)iow_read);
+        ug_iow_verdict(IO_END);
+        return;
+    }
+#endif
     if(port==UG_OPL_PORT || port==UG_OPL_PORT+1) {
         ug_iow_verdict(IO_WAIT);
         // Timer registers take effect inside this write, and the expiry
@@ -1305,6 +1375,11 @@ config_iow:
         ug_iow_verdict(IO_WAIT);
         if (control_active) {
             write_picogus_high(iow_read & 0xFF);
+#ifdef UG_PICOW_NE2000
+            // Only a CONFIG high write can change ports. Publish the map
+            // before releasing the cycle and admitting the next access.
+            if (!ug_handshake_sync_ports(settings.UltraGS.basePort,settings.UltraGS.bulkAlias,ug_config_aliases(&ug_cfg))) return;
+#endif
         }
     }
     // Fallthrough if no match, or for slow write, reset PIO
@@ -1464,6 +1539,12 @@ __force_inline void handle_ior(void) {
     // A foreign read may have completed before a later CONFIG write changes
     // the map. Do not consume or drive a retroactively owned native address.
     if (!native_capture) { ISA_PIO_PUT(pio0,IOR_PIO_SM,IO_END); return; }
+#ifdef UG_PICOW_NE2000
+    if ((port & ~31u) == settings.NE2K.basePort) {
+        ISA_PIO_PUT(pio0, IOR_PIO_SM, IOR_SET_VALUE | sf_net_read(port & 31));
+        return;
+    }
+#endif
 #elif defined(UG_ISA_COMPAT_READ)
     // Preserve the prior read's immutable map. Low GS aliases still use the
     // original software decode; no surrounding legacy ports are claimed.
@@ -1802,12 +1883,21 @@ int main()
     ug_opl_volume(settings.Volume.oplVol);
     ug_minimal_init();
 #endif
+#ifdef UG_PICOW_NE2000
+    // Executable code stays in SRAM. Core 1 reads the CYW43 firmware from flash.
+    sf_net_init(&settings);
+#else
     hw_clear_bits(&xip_ctrl_hw->ctrl, XIP_CTRL_EN_BITS);
+#endif
 
-#ifdef UG_BOARD_PICOMEM1
+#if defined(UG_BOARD_PICOMEM1) || defined(UG_PICOW_NE2000)
     // Pico W on PicoMEM: GP25/GP29 belong to the CYW43, so no ADC probe and
     // no LED. The board is fixed at compile time.
+#ifdef UG_PICOW_NE2000
+    DBG_PUTS("Running on PicoGUS with Pico W");
+#else
     DBG_PUTS("Running on PicoMEM 1.x");
+#endif
     LED_PIN = 0;
     BOARD_TYPE = PICO_BASED;
 #else
@@ -2040,6 +2130,9 @@ extern void PIC_DeActivateIRQ(void);
     ug_handshake_sm_init(pio0,IOR_PIO_SM,ior_offset,true,ug_isa_clkdiv);
     ug_handshake_init(ior_offset,settings.UltraGS.basePort,settings.UltraGS.bulkAlias,ug_config_aliases(&ug_cfg));
     ug_hw_note_program(pio0,ior_offset,ug_handshake_ior_program.length,"ior+iow");
+#ifdef UG_ADLIB
+    ug_opl_alarm_init();
+#endif
     ug_led_diag_stage(UG_LED_WAIT_CORE1);
     multicore_launch_core1(&play_ultrags);
     while(!ug_handshake_guard_ready()) tight_loop_contents();
@@ -2170,6 +2263,9 @@ extern void PIC_DeActivateIRQ(void);
         ug_minimal_poll_now();
 #ifdef UG_ISA_EARLY_READ
     ug_handshake_poll();
+#endif
+#ifdef UG_PICOW_NE2000
+        sf_net_bus_poll();
 #endif
 #endif
         if (queueReboot && !ug_config_busy(&ug_cfg) && gpio_get(ISA_IOW_PIN) &&

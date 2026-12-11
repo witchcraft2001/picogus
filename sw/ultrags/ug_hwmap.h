@@ -73,6 +73,9 @@ int  ug_hw_psram_dma_check(int tx, int rx, int async_chan);
 /* Runtime audit: compares claim state with the plan, fills table.
  * Returns bitmask of mismatches (0 = clean). */
 uint32_t ug_hw_audit(bool m62429_present);
+#ifdef UG_PICOW_NE2000
+bool ug_hw_picow_resources_ok(bool active);
+#endif
 
 const ug_res_entry *ug_hw_table(unsigned *count);
 

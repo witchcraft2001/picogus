@@ -7,11 +7,15 @@ p=argparse.ArgumentParser(); p.add_argument('phase',choices=['layout','catalog',
 if len(a.names)!=len(a.modes): raise SystemExit('--names/--modes length mismatch')
 b=a.build; gen=b/'generated/multifw'; gen.mkdir(parents=True,exist_ok=True)
 ids=a.modes; end=0x1ff000   # default: PicoGUS bundle; PicoMEM passes --modes 1 2 8
+if len(set(ids))!=len(ids) or any(not 1<=mode<=8 for mode in ids):
+    raise SystemExit('invalid or duplicate mode ID')
 if a.phase=='layout':
     origin=0x8000; entries=[]
     for mode,name in zip(ids,a.names):
-        # One guard KiB permits the small bundle-only runtime catalogue code.
-        capacity=((len((b/(name+'.bin')).read_bytes())+1023)//1024+1)*1024
+        # A single image can use all space before settings without a sizing
+        # build. Multiple images reserve one guard KiB for bundle-only code.
+        capacity=(end-origin if len(ids)==1 else
+                  ((len((b/(name+'.bin')).read_bytes())+1023)//1024+1)*1024)
         if origin+capacity>end: raise SystemExit('images exceed settings boundary')
         (b/(name+'-multifw.ld')).write_text(f'MEMORY {{ FLASH(rx) : ORIGIN = 0x10000000 + {origin}, LENGTH = {capacity} }}\nINCLUDE fw_memmap_c2ram.ld\n')
         entries.append(dict(mode=mode,name=name,offset=origin,capacity=capacity)); origin+=capacity
@@ -39,7 +43,10 @@ else:
     if a.phase=='catalog':
         (gen/'catalog.bin').write_bytes(c)
         e=entries[0]
-        (gen/'recovery.h').write_text(f'/* generated from FINAL slot-linked GUS */\n#define UG_RECOVERY {{ {e["offset"]}u, {e["length"]}u, {e["crc"]}u }}\n')
+        (gen/'recovery.h').write_text(
+            f'/* Generated from the first slot-linked image. */\n'
+            f'#define UG_RECOVERY_MODE {e["mode"]}u\n'
+            f'#define UG_RECOVERY {{ {e["offset"]}u, {e["length"]}u, {e["crc"]}u }}\n')
         (gen/'flash-map.json').write_text(json.dumps(dict(bootstrap_limit=0x7c00,catalog_offset=0x7c00,catalog_length=148,settings_offset=end,images=entries),indent=2)+'\n')
     else:
         if c!=(gen/'catalog.bin').read_bytes(): raise SystemExit('stale manifest')

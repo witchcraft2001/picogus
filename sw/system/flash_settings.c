@@ -33,7 +33,11 @@ _Static_assert(offsetof(Settings,UltraGS)==152, "Settings v5 tail preserved");
 static const Settings defaultSettings = {
     .magic = SETTINGS_MAGIC,
     .version = SETTINGS_VERSION,
+#ifdef UG_PICOW_NE2000
+    .startupMode = 8,
+#else
     .startupMode = 1,
+#endif
     .Global = {
         .waveTableVolume = 100
     },
@@ -69,7 +73,11 @@ static const Settings defaultSettings = {
         .sensitivity = 0x100
     },
     .NE2K = {
+#ifdef UG_PICOW_NE2000
+        .basePort = 0x200,
+#else
         .basePort = 0x300,
+#endif
     },
     .WiFi = {
         .ssid = {0},

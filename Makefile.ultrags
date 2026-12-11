@@ -9,6 +9,7 @@
 #                      (needed by baseline table generators)
 #
 #   make -f Makefile.ultrags firmware     # MULTIFW + NE2K regression builds
+#   make -f Makefile.ultrags picow-firmware # PicoGUS with Pico W: UltraGS + NE2000
 #   make -f Makefile.ultrags diagnostic   # standalone diag, PGDEBUG=OFF + ON
 #   make -f Makefile.ultrags host-test    # unit tests (+UBSan)
 #   make -f Makefile.ultrags budgets      # SRAM/flash/settings/PIO tables
@@ -71,6 +72,21 @@ firmware: prepare-tools
 	cmake -S $(SW) -B $(BUILD)/ne2k-release $(CMAKE_COMMON) \
 		-DPROJECT_TYPE=NE2K -DPICO_BOARD=picow_fast -DPGDEBUG=OFF
 	cmake --build $(BUILD)/ne2k-release --parallel
+
+.PHONY: picow-firmware picow-check
+picow-firmware: prepare-tools
+	cmake -S $(SW) -B $(BUILD)/picow-release $(CMAKE_COMMON) \
+		-DPROJECT_TYPE=ULTRAGS_PICOW -DUG_BOARD=PICOGUS -DPICO_BOARD=picow_fast -DPGDEBUG=OFF
+	cmake --build $(BUILD)/picow-release --parallel
+	cp $(BUILD)/picow-release/picogus.uf2 $(BUILD)/CURRENT-PICOW.UF2
+
+picow-check: picow-firmware
+	PYTHONDONTWRITEBYTECODE=1 "$(UG_PYTHON)" "$(ROOT)/tools/ultrags/picow-isa-check.py" \
+		--build "$(BUILD)/picow-release" --out "$(BUILD)/host/picow" --cc "$(CC)"
+	"$(UG_PYTHON)" "$(ROOT)/tools/ultrags/picow-sdpcm-check.py" \
+		--driver "$(BUILD)/picow-release/cyw43_ll.c" --out "$(BUILD)/host/picow" --cc "$(CC)"
+	"$(UG_PYTHON)" "$(ROOT)/tools/ultrags/picow-radio-check.py" \
+		--out "$(BUILD)/host/picow" --cc "$(CC)"
 
 # --- PicoMEM 1.x clone (UG_BOARD=PICOMEM1, Pico W, three-phase ISA mux) ----
 # Fixed trees: build/picomem-release (multifw: GUS + AdLib + UltraGS),
@@ -244,7 +260,7 @@ check: test-dss
 
 clean:
 	@test "$(BUILD)" != "$(ROOT)" && test -n "$(BUILD)" && test "$(BUILD)" != "/"
-	rm -rf $(BUILD)/multifw-release $(BUILD)/ne2k-release \
+	rm -rf $(BUILD)/multifw-release $(BUILD)/ne2k-release $(BUILD)/picow-release \
 		$(BUILD)/ultrags-diag-release $(BUILD)/ultrags-diag-debug \
 		$(BUILD)/host
 

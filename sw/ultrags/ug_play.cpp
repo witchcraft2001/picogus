@@ -15,6 +15,9 @@
 #include "pico/rand.h"
 #include "hardware/clocks.h"
 #include "hardware/irq.h"
+#ifdef UG_PICOW_NE2000
+#include "ne2000/ug_picow_net.h"
+#endif
 #if defined(UG_ISA_EARLY_READ) || defined(UG_ISA_COMPAT_READ)
 #include "ug_handshake.h"
 #elif defined(UG_ISA_PM)
@@ -25,11 +28,36 @@ static ug_psram_t ps;
 static float spi_divider;
 static bool audio_up;
 static int16_t samples[UG_AUDIO_FRAMES*2];
+static uint32_t serviced_at;
+static void ug_refill_audio(void) {
+    if(!audio_up) return;
+    int idx=ug_audio_buf_get();
+    if(idx<0) return;
+    bool playing=ug_storage_render(samples,UG_AUDIO_FRAMES);
+    uint32_t *dst=ug_audio_buf_ptr(idx);
+    for(unsigned i=0;i<UG_AUDIO_FRAMES;i++) dst[i]=ug_audio_pack_frame(samples[2*i],samples[2*i+1]);
+    ug_audio_buf_push(idx);
+    if(playing) ug_audio_set_active(true); else ug_audio_finish();
+}
+static void service_commands(uint32_t now) {
+    uint32_t gap=now-serviced_at;
+    if(gap>ug_service_max_us) ug_service_max_us=gap;
+    serviced_at=now;
+    ug_minimal_dispatch();
+}
+#ifdef UG_PICOW_NE2000
+/* Long CYW43 operations yield here on core1. Give framed and GS commands
+ * time without re-entering radio or flash code. */
+void ug_picow_audio_poll(void) {
+    ug_refill_audio();
+    uint32_t now=time_us_32();
+    if(now-serviced_at>=32 && !ug_config_busy(&ug_cfg) && ug_minimal_work_pending())
+        service_commands(now);
+}
+#endif
 void ug_save_prepare(void) {
     if(!audio_up) return;
-    ug_audio_set_active(false); /* Digital zero; no queued playback exists in S2. */
-    irq_set_enabled(DMA_IRQ_0,false);
-    dma_channel_abort(UG_DMA_I2S0); dma_channel_abort(UG_DMA_I2S1);
+    ug_audio_suspend_idle();
     pio_sm_set_enabled(pio1,UG_I2S_SM,false);
     pio_sm_clear_fifos(pio1,UG_I2S_SM);
     pio_sm_set_pins_with_mask(pio1,UG_I2S_SM,0,1u<<UG_I2S_DATA_PIN);
@@ -39,8 +67,6 @@ void ug_save_restore(void) {
     uint32_t div=clock_get_hz(clk_sys)*4u/UG_AUDIO_RATE;
     pio_sm_set_clkdiv_int_frac(pio1,UG_I2S_SM,div>>8,div&255);
     pio_sm_set_clkdiv(pio1,UG_PSRAM_SM,spi_divider);
-    dma_hw->ints0=(1u<<UG_DMA_I2S0)|(1u<<UG_DMA_I2S1);
-    irq_set_enabled(DMA_IRQ_0,true);
     pio_sm_set_enabled(pio1,UG_I2S_SM,true);
     ug_audio_resume_idle();
 }
@@ -62,26 +88,12 @@ void play_ultrags(void) {
     ug_memory_job_t startup={};
     bool fudge=BOARD_TYPE!=PICOGUS_2, initialized=false, published=false;
     unsigned attempt=0;
-    uint32_t serviced_at=time_us_32();
+    serviced_at=time_us_32();
     for(;;) {
-        /* Time between successive maintenance/dispatcher opportunities,
-         * including CRC, framing, snapshots, PSRAM and IRQ preemption. */
-        uint32_t now=time_us_32(), gap=now-serviced_at;
-        if(gap>ug_service_max_us) ug_service_max_us=gap;
-        serviced_at=now;
         if(audio_up) { ug_audio_stats audio; ug_audio_stats_copy(&audio); ug_storage_audio(audio.frames_out,audio.underruns); }
         /* Refill audio before any cooperative storage/CRC/parser slice. */
-        if(audio_up) {
-            int idx=ug_audio_buf_get();
-            if(idx>=0) {
-                bool playing=ug_storage_render(samples,UG_AUDIO_FRAMES);
-                uint32_t *dst=ug_audio_buf_ptr(idx);
-                for(unsigned i=0;i<UG_AUDIO_FRAMES;i++) dst[i]=ug_audio_pack_frame(samples[2*i],samples[2*i+1]);
-                ug_audio_buf_push(idx);
-                if(playing) ug_audio_set_active(true); else ug_audio_finish();
-            }
-        }
-        ug_maintenance_poll(); ug_board_maintenance(); ug_minimal_dispatch();
+        ug_refill_audio();
+        ug_maintenance_poll(); ug_board_maintenance(); service_commands(time_us_32());
         if(!published) {
             if(!initialized) {
                 initialized=true;
@@ -117,6 +129,9 @@ void play_ultrags(void) {
                 }
             }
         }
+#ifdef UG_PICOW_NE2000
+        if(published && !ug_config_busy(&ug_cfg)) ug_picow_radio_poll();
+#endif
         tight_loop_contents();
     }
 }

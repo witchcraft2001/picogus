@@ -56,7 +56,8 @@ uint8_t ug_image_validate(const uint8_t *flash, size_t size, const ug_image *a) 
     return 0;
 }
 ug_boot ug_boot_select(const uint8_t *flash, size_t size, const ug_image *recovery,
-                      bool watchdog, uint32_t *request, uint8_t persisted, bool valid) {
+                      uint8_t recovery_mode, bool watchdog, uint32_t *request,
+                      uint8_t persisted, bool valid) {
     ug_boot b={0};
     bool override=watchdog && *request;
     b.requested=override ? *request : persisted;
@@ -67,8 +68,10 @@ ug_boot ug_boot_select(const uint8_t *flash, size_t size, const ug_image *recove
     if(!b.result) b.result=ug_image_validate(flash,size,&b.image);
     if(!b.result) { b.active=(uint8_t)b.requested; b.verified=1u<<b.active; return b; }
     b.image=*recovery;
-    if(ug_image_validate(flash,size,recovery)) { b.safe=true; return b; }
-    b.active=1; b.verified=1u<<1; return b;
+    if(recovery_mode<1 || recovery_mode>8 || ug_image_validate(flash,size,recovery)) {
+        b.safe=true; return b;
+    }
+    b.active=recovery_mode; b.verified=1u<<recovery_mode; return b;
 }
 bool ug_handoff(uint32_t magic, uint32_t packed, uint32_t verified, uint8_t active,
                 uint8_t *result, uint32_t *checked) {

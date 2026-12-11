@@ -10,6 +10,49 @@ UltraGS для Sprinter: [руководство программиста](host/
 S3M PCM через native API и GS: mono/stereo 8/16 bit, эффекты ST3, общий пул32 голосов.
 [Проверка S3M на карте](host/sprinter/ultrags/docs/S3M-README.md); HOST_PASS / REAL_PENDING.
 
+## UltraGS и Wi-Fi NE2000 на Pico W
+
+Для PicoGUS 1.x с Raspberry Pi Pico W (RP2040) есть отдельный образ
+с загрузчиком и каталогом одного режима UltraGS (ID 8).
+UltraGS/GS и AdLib доступны одновременно с сетевой картой NE2000.
+Сборка использует Pico SDK 2.1.1 с инициализированным `cyw43-driver` и те же
+инструменты, что и `firmware`.
+
+```sh
+make -f Makefile.ultrags picow-firmware
+```
+
+Прошейте `build/CURRENT-PICOW.UF2` через BOOTSEL. Эквивалентная конфигурация
+CMake — `PROJECT_TYPE=ULTRAGS_PICOW` с платой `picow_fast`. Команда
+`make -f Makefile.ultrags picow-check` дополнительно проверяет на ПК
+ранний IOCHRDY на CONFIG и обмен SDPCM во время приёма кадров.
+В DSS команда `FCFG INFO /DIAG` проверяет каталог и запущенный режим.
+Для настройки сети подходит `FNETCFG.EXE` из SpFusion. Выполните
+`FNETCFG SCAN`, `FNETCFG USE <номер> "<пароль>"` и проверьте
+`FNETCFG STATUS`. Для известной сети можно сразу вызвать
+`FNETCFG JOIN "<SSID>" "<пароль>"` или `FNETCFG OPEN "<SSID>"`.
+После подключения выполните `NETCFG -i` и `IFUP` из комплекта
+`sprinter-rtl8019a`. Команда `FNETCFG BIND` задаёт слот и порт явно.
+`FNETCFG SAVE` сохраняет настройки при остановленном воспроизведении.
+
+`FNETCFG STATUS` показывает RSSI и счётчики пропусков с момента запуска.
+Значения шестнадцатеричные, `FF` означает 255 и более.
+
+| Счётчик | Что произошло |
+|---|---|
+| `R` | Переполнилась очередь принятых кадров |
+| `Q` | Переполнилась очередь кадров на отправку |
+| `T` | Драйвер CYW43 вернул ошибку при отправке |
+| `L` | Кадр на отправку отброшен при отсутствии связи или после смены подключения либо сброса NIC |
+
+С чистыми настройками NIC занимает `200h–21Fh`. При переходе с другой
+прошивки сохраняется предыдущая допустимая база NE2000. Модель NE2000,
+протокол настройки и очереди кадров взяты из SpFusion_Pico2350B (`c095b36`).
+Воспроизведение MOD в Patefon подтверждено на Sprinter. Работа сети под
+звуковой нагрузкой и устойчивость DHCP/PING ожидают повторной проверки.
+После перехода с другой прошивки этот образ загружает UltraGS даже при
+сохранённом выборе GUS. Сохранённые сетевые настройки доступны после обновления.
+
 ISA sound card and CD-ROM drive emulation on the Raspberry Pi Pico's RP2040 microcontroller. PicoGUS can emulate:
 
 * [Gravis Ultrasound (GUS)](https://en.wikipedia.org/wiki/Gravis_Ultrasound) - the primary focus of PicoGUS, hence the name

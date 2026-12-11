@@ -48,14 +48,19 @@ static void test_audio(void) {
     ug_audio_finish(); mock_complete(1);
     assert(ug_audio_get_stats()->underruns == 1); /* Expected EOF silence. */
     assert(ug_audio_pack_frame(-1234, 5678) == 0xfb2e162eu);
-    dma_channel_abort(0); dma_channel_abort(1);
+    mock_complete(0); /* The peer is active while the first channel is aborted. */
+    mock_dma_finish_peer_on_abort=true;
+    ug_audio_suspend_idle();
+    assert(!mock_dma_finish_peer_on_abort && !dma_channel_is_busy(0) && !dma_channel_is_busy(1));
+    assert(dma_hw->ints0==2 && !mock_irq_enabled);
     ug_audio_resume_idle();
+    assert(!dma_hw->ints0 && mock_irq_enabled);
     assert(mock_starts[0]==2 && mock_counts[0]==UG_AUDIO_FRAMES && mock_counts[1]==UG_AUDIO_FRAMES);
     for(unsigned i=0;i<UG_AUDIO_FRAMES;i++) assert(!mock_dma_src[0][i] && !mock_dma_src[1][i]);
     for(unsigned i=0;i<3;i++) { ids[i]=ug_audio_buf_get(); assert(ids[i]>=0); ug_audio_buf_push(ids[i]); }
     ug_audio_start(); mock_complete(0);
     /* Maintenance aborts even an idle data buffer; resume must release it. */
-    dma_channel_abort(0); dma_channel_abort(1); ug_audio_resume_idle();
+    ug_audio_suspend_idle(); ug_audio_resume_idle();
     assert(ug_audio_bufs_pending()==0);
     uint32_t completed=ug_audio_get_stats()->frames_out;
     unsigned starts=mock_starts[0];

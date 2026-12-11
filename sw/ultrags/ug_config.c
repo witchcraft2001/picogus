@@ -4,6 +4,9 @@
 #include "ug_config.h"
 #include "../../common/picogus.h"
 #include <string.h>
+#ifdef UG_PICOW_NE2000
+#include "ne2000/ug_picow_net.h"
+#endif
 ug_config ug_cfg;
 bool ug_config_busy(const ug_config *c) { return __atomic_load_n(&c->maintenance,__ATOMIC_ACQUIRE)!=0; }
 bool ug_config_aliases(const ug_config *c) { return __atomic_load_n(&c->aliases,__ATOMIC_ACQUIRE); }
@@ -75,6 +78,9 @@ void ug_config_write(ug_config *c,bool high,uint8_t value,bool idle) {
         uint16_t b=c->selector==CMD_UG_BASE?v:c->settings->UltraGS.basePort;
         uint16_t a=c->selector==CMD_UG_ALIAS?v:c->settings->UltraGS.bulkAlias;
         c->result=ug_ports_validate(b,a);
+#ifdef UG_PICOW_NE2000
+        if(!ug_picow_net_base_valid(c->settings->NE2K.basePort,b,a)) c->result=2;
+#endif
         if(!c->result) { c->settings->UltraGS.basePort=b; c->settings->UltraGS.bulkAlias=a; }
         break;
     }

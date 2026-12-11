@@ -22,7 +22,12 @@ elseif(PICO_BOARD STREQUAL "picomem1")
     # The PicoGUS pinout on this board drives the mux outputs and IRQ.
     message(FATAL_ERROR "PICO_BOARD=picomem1 requires UG_BOARD=PICOMEM1 (stale cache? use a fresh build tree)")
 endif()
-if(NOT PICO_BOARD)
+if(PROJECT_TYPE STREQUAL "ULTRAGS_PICOW")
+    if(NOT UG_BOARD STREQUAL "PICOGUS" OR (PICO_BOARD AND NOT PICO_BOARD STREQUAL "picow_fast"))
+        message(FATAL_ERROR "ULTRAGS_PICOW requires PicoGUS and PICO_BOARD=picow_fast")
+    endif()
+    set(PICO_BOARD "picow_fast")
+elseif(NOT PICO_BOARD)
     set(PICO_BOARD "picogus2")
     message("PICO_BOARD not set, defaulting to ${PICO_BOARD}")
 endif()
@@ -710,6 +715,9 @@ function(build_ultrags TARGET_NAME MULTIFW)
     if(UG_BOARD STREQUAL "PICOMEM1")
         # Three-phase multiplexed bus: isa/pm_isa.pio + ultrags/ug_pm.c.
         set(UG_ISA_FRONTEND "PM")
+    elseif(PROJECT_TYPE STREQUAL "ULTRAGS_PICOW")
+        # One shared PIO program provides early WAIT for both NIC strobes.
+        set(UG_ISA_FRONTEND "SHARED")
     endif()
     if(NOT UG_ISA_FRONTEND MATCHES "^(SHARED|COMPAT|PM)$")
         message(FATAL_ERROR "UG_ISA_FRONTEND must be SHARED or COMPAT")
@@ -762,8 +770,8 @@ function(build_ultrags TARGET_NAME MULTIFW)
     endif()
     option(UG_LED_DIAG "Diagnostic only: GPIO25 pulse codes on Pico-based boards" OFF)
     if(UG_LED_DIAG)
-        if(UG_BOARD STREQUAL "PICOMEM1")
-            message(FATAL_ERROR "UG_LED_DIAG drives GPIO25, which belongs to the CYW43 on PICOMEM1")
+        if(UG_BOARD STREQUAL "PICOMEM1" OR PROJECT_TYPE STREQUAL "ULTRAGS_PICOW")
+            message(FATAL_ERROR "UG_LED_DIAG drives GPIO25, which belongs to the CYW43 on Pico W")
         endif()
         if(NOT UG_ISA_WRITE_PROFILE STREQUAL "HANDSHAKE")
             message(FATAL_ERROR "UG_LED_DIAG requires HANDSHAKE")
@@ -797,7 +805,11 @@ function(build_ultrags TARGET_NAME MULTIFW)
     target_compile_options(${TARGET_NAME} PRIVATE -fms-extensions)
     target_sources(${TARGET_NAME} PRIVATE ultrags/ug_opl.c opl/emu8950.c opl/slot_render.cpp opl/slot_render_pico.S)
     target_link_libraries(${TARGET_NAME} hardware_interp)
-    pico_set_program_name(${TARGET_NAME} "pg-ultrags")
+    if(PROJECT_TYPE STREQUAL "ULTRAGS_PICOW")
+        pico_set_program_name(${TARGET_NAME} "pg-ultrags-picow")
+    else()
+        pico_set_program_name(${TARGET_NAME} "pg-ultrags")
+    endif()
     target_compile_definitions(${TARGET_NAME} PRIVATE SOUND_ULTRAGS=1 UG_LANES=${UG_LANES} UG_BUILD_ID="${UG_REV}" PSRAM_ASYNC=1
         PSRAM_PIN_CS=${UG_PSRAM_PIN_CS} PSRAM_PIN_SCK=${UG_PSRAM_PIN_SCK}
         PSRAM_PIN_MOSI=${UG_PSRAM_PIN_MOSI} PSRAM_PIN_MISO=${UG_PSRAM_PIN_MISO})
@@ -811,6 +823,93 @@ function(build_ultrags TARGET_NAME MULTIFW)
     target_link_libraries(${TARGET_NAME} rp2040-psram hardware_dma pico_rand)
     pico_generate_pio_header(${TARGET_NAME} ${CMAKE_CURRENT_LIST_DIR}/ultrags/ug_psram_id.pio)
     pico_generate_pio_header(${TARGET_NAME} ${PICO_EXTRAS_PATH}/src/rp2_common/pico_audio_i2s/audio_i2s.pio)
+endfunction()
+
+function(build_ultrags_picow TARGET_NAME)
+    if(NOT TARGET cyw43_driver_picow)
+        message(FATAL_ERROR "ULTRAGS_PICOW requires the cyw43-driver submodule in the Pico SDK")
+    endif()
+    # Use the SpFusion SDPCM fix on a generated source in this build tree.
+    find_program(UG_PATCH_EXECUTABLE patch REQUIRED)
+    set(driver_source "${PICO_CYW43_DRIVER_PATH}/src/cyw43_ll.c")
+    set(driver_patch "${CMAKE_CURRENT_LIST_DIR}/ne2000/cyw43-sdpcm-tx.patch")
+    set(driver_patched "${CMAKE_CURRENT_BINARY_DIR}/cyw43_ll.c")
+    add_custom_command(OUTPUT "${driver_patched}"
+        COMMAND "${UG_PATCH_EXECUTABLE}" -s -f -F 0 -o "${driver_patched}" "${driver_source}" "${driver_patch}"
+        DEPENDS "${driver_source}" "${driver_patch}" VERBATIM)
+    get_target_property(driver_sources cyw43_driver INTERFACE_SOURCES)
+    list(REMOVE_ITEM driver_sources "${driver_source}")
+    list(APPEND driver_sources "${driver_patched}")
+    set_property(TARGET cyw43_driver PROPERTY INTERFACE_SOURCES "${driver_sources}")
+    build_ultrags(${TARGET_NAME} TRUE)
+    target_compile_definitions(${TARGET_NAME} PRIVATE UG_PICOW_NE2000=1
+        CYW43_LWIP=0 PICO_CORE1_STACK_SIZE=4096 CYW43_PIO_CLOCK_DIV_INT=6
+        CYW43_CONFIG_FILE="ne2000/ug_picow_cyw43.h")
+    # Keep the combined audio and radio executable in the RP2040's SRAM.
+    target_compile_options(${TARGET_NAME} PRIVATE -Os)
+    # Preserve optimisation in the bus and audio paths within the SRAM budget.
+    set_source_files_properties(picogus.cpp ultrags/ug_storage.c ultrags/ug_mod.c
+        ultrags/ug_s3m.c ultrags/ug_tracker.c PROPERTIES COMPILE_OPTIONS -O2)
+    set_source_files_properties(ultrags/ug_audio.c ultrags/ug_play.cpp
+        ultrags/ug_render.c ultrags/ug_opl.c opl/emu8950.c
+        PROPERTIES COMPILE_OPTIONS -O3)
+    target_sources(${TARGET_NAME} PRIVATE ne2000/sf_ne2000.c
+        ne2000/ug_picow_net.c ne2000/ug_picow_radio.c)
+    target_link_libraries(${TARGET_NAME} cyw43_driver_picow pico_cyw43_driver
+        pico_async_context_poll pico_unique_id)
+    target_link_options(${TARGET_NAME} PRIVATE
+        -Wl,--wrap=cyw43_delay_ms -Wl,--wrap=cyw43_delay_us
+        -Wl,--wrap=cyw43_await_background_or_timeout_us
+        -Wl,--wrap=pio_claim_free_sm_and_add_program_for_gpio_range)
+endfunction()
+
+set(UG_PACKER ${CMAKE_CURRENT_LIST_DIR}/../tools/ultrags/multifw.py)
+
+# Both hardware profiles use the same on-flash catalogue and boot protocol.
+function(add_multifw_bundle)
+    add_custom_command(OUTPUT ${CMAKE_BINARY_DIR}/generated/multifw/recovery.h
+            ${CMAKE_BINARY_DIR}/generated/multifw/catalog.bin
+        COMMAND ${Python3_EXECUTABLE} ${UG_PACKER} catalog ${UG_PACK_ARGS}
+        DEPENDS ${UG_FINAL} ${UG_PACKER} VERBATIM)
+    add_custom_target(ug_manifest DEPENDS ${CMAKE_BINARY_DIR}/generated/multifw/recovery.h)
+    add_executable(bootloader multifw/bootloader.c multifw/ug_catalog.c)
+    list(LENGTH UG_MODES mode_count)
+    if(mode_count EQUAL 1)
+        target_compile_definitions(bootloader PRIVATE UG_FIXED_MODE=${UG_MODES})
+    endif()
+    set_target_properties(bootloader PROPERTIES RUNTIME_OUTPUT_DIRECTORY ${CMAKE_BINARY_DIR})
+    target_link_libraries(bootloader PRIVATE pico_stdlib hardware_watchdog hardware_exception)
+    pico_add_extra_outputs(bootloader)
+    target_include_directories(bootloader PRIVATE ${CMAKE_CURRENT_LIST_DIR} ${CMAKE_BINARY_DIR}/generated/multifw)
+    pico_enable_stdio_uart(bootloader 0)
+    pico_enable_stdio_usb(bootloader 0)
+    pico_enable_stdio_semihosting(bootloader 0)
+    if(NOT PGDEBUG)
+        pico_set_printf_implementation(bootloader none)
+    endif()
+    if(NOT PGDEBUG AND Python3_FOUND)
+        add_custom_command(TARGET bootloader POST_BUILD
+            COMMAND ${Python3_EXECUTABLE}
+                ${CMAKE_CURRENT_LIST_DIR}/scripts/check_printf_leak.py
+                ${CMAKE_OBJDUMP} ${CMAKE_ADDR2LINE}
+                $<TARGET_FILE:bootloader>
+            VERBATIM
+        )
+    endif()
+    if(NOT CMAKE_CURRENT_BINARY_DIR STREQUAL CMAKE_BINARY_DIR)
+        add_custom_command(TARGET bootloader POST_BUILD COMMAND ${CMAKE_COMMAND} -E copy_if_different
+            ${CMAKE_CURRENT_BINARY_DIR}/bootloader.uf2 ${CMAKE_BINARY_DIR}/bootloader.uf2)
+    endif()
+    set(UG_EVIDENCE ${CMAKE_CURRENT_LIST_DIR}/../tools/ultrags/s2-evidence.py)
+    set_property(TARGET bootloader APPEND PROPERTY LINK_DEPENDS ${UG_EVIDENCE} ${CMAKE_CURRENT_LIST_DIR}/CMakeLists.txt)
+    add_custom_command(TARGET bootloader POST_BUILD
+        COMMAND ${Python3_EXECUTABLE} ${UG_EVIDENCE} --build ${CMAKE_BINARY_DIR}
+            --elf $<TARGET_FILE:bootloader> --target bootloader VERBATIM)
+    add_dependencies(bootloader ug_manifest)
+    add_custom_command(OUTPUT ${CMAKE_BINARY_DIR}/picogus.uf2
+        COMMAND ${Python3_EXECUTABLE} ${UG_PACKER} pack ${UG_PACK_ARGS}
+        DEPENDS bootloader ug_manifest ${UG_FINAL} ${UG_PACKER} VERBATIM)
+    add_custom_target(picogus ALL DEPENDS ${CMAKE_BINARY_DIR}/picogus.uf2)
 endfunction()
 
 # Build "multifw" - all firmwares in one UF2
@@ -852,7 +951,6 @@ if(PROJECT_TYPE STREQUAL "MULTIFW")
         list(APPEND UG_LINKERS ${CMAKE_BINARY_DIR}/${name}-multifw.ld)
         list(APPEND UG_FINAL ${name}-multifw)
     endforeach()
-    set(UG_PACKER ${CMAKE_CURRENT_LIST_DIR}/../tools/ultrags/multifw.py)
     set(UG_PACK_ARGS --build ${CMAKE_BINARY_DIR} --sw ${CMAKE_CURRENT_LIST_DIR} --names ${UG_NAMES} --modes ${UG_MODES})
     add_custom_command(OUTPUT ${UG_LINKERS} ${CMAKE_BINARY_DIR}/generated/multifw/layout.json
         COMMAND ${Python3_EXECUTABLE} ${UG_PACKER} layout ${UG_PACK_ARGS}
@@ -883,48 +981,24 @@ if(PROJECT_TYPE STREQUAL "MULTIFW")
     build_ultrags(pg-ultrags FALSE)
     build_ultrags(pg-ultrags-multifw TRUE)
     add_dependencies(pg-ultrags-multifw generate_flash_firmware_h)
-    add_custom_command(OUTPUT ${CMAKE_BINARY_DIR}/generated/multifw/recovery.h
-            ${CMAKE_BINARY_DIR}/generated/multifw/catalog.bin
-        COMMAND ${Python3_EXECUTABLE} ${UG_PACKER} catalog ${UG_PACK_ARGS}
-        DEPENDS ${UG_FINAL} ${UG_PACKER} VERBATIM)
-    add_custom_target(ug_manifest DEPENDS ${CMAKE_BINARY_DIR}/generated/multifw/recovery.h)
-    add_executable(bootloader multifw/bootloader.c multifw/ug_catalog.c)
-    set_target_properties(bootloader PROPERTIES RUNTIME_OUTPUT_DIRECTORY ${CMAKE_BINARY_DIR})
-    target_link_libraries(bootloader PRIVATE pico_stdlib hardware_watchdog hardware_exception)
-    pico_add_extra_outputs(bootloader)
-    target_include_directories(bootloader PRIVATE ${CMAKE_CURRENT_LIST_DIR} ${CMAKE_BINARY_DIR}/generated/multifw)
-    pico_enable_stdio_uart(bootloader 0)
-    pico_enable_stdio_usb(bootloader 0)
-    pico_enable_stdio_semihosting(bootloader 0)
-    if(NOT PGDEBUG)
-        pico_set_printf_implementation(bootloader none)
-    endif()
-    if(NOT PGDEBUG AND Python3_FOUND)
-        add_custom_command(TARGET bootloader POST_BUILD
-            COMMAND ${Python3_EXECUTABLE}
-                ${CMAKE_CURRENT_LIST_DIR}/scripts/check_printf_leak.py
-                ${CMAKE_OBJDUMP} ${CMAKE_ADDR2LINE}
-                $<TARGET_FILE:bootloader>
-            VERBATIM
-        )
-    endif()
-    if(NOT CMAKE_CURRENT_BINARY_DIR STREQUAL CMAKE_BINARY_DIR)
-        add_custom_command(TARGET bootloader POST_BUILD COMMAND ${CMAKE_COMMAND} -E copy_if_different
-            ${CMAKE_CURRENT_BINARY_DIR}/bootloader.uf2 ${CMAKE_BINARY_DIR}/bootloader.uf2)
-    endif()
-    set(UG_EVIDENCE ${CMAKE_CURRENT_LIST_DIR}/../tools/ultrags/s2-evidence.py)
-    set_property(TARGET bootloader APPEND PROPERTY LINK_DEPENDS ${UG_EVIDENCE} ${CMAKE_CURRENT_LIST_DIR}/CMakeLists.txt)
-    add_custom_command(TARGET bootloader POST_BUILD
-        COMMAND ${Python3_EXECUTABLE} ${UG_EVIDENCE} --build ${CMAKE_BINARY_DIR}
-            --elf $<TARGET_FILE:bootloader> --target bootloader VERBATIM)
-    add_dependencies(bootloader ug_manifest)
-    add_custom_command(OUTPUT ${CMAKE_BINARY_DIR}/picogus.uf2
-        COMMAND ${Python3_EXECUTABLE} ${UG_PACKER} pack ${UG_PACK_ARGS}
-        DEPENDS bootloader ug_manifest ${UG_FINAL} ${UG_PACKER} VERBATIM)
-    add_custom_target(picogus ALL DEPENDS ${CMAKE_BINARY_DIR}/picogus.uf2)
+    add_multifw_bundle()
 
 ################################################################################
 # Builds for individual "legacy" firmware modes
+elseif(PROJECT_TYPE STREQUAL "ULTRAGS_PICOW")
+    set(FW_TARGET picogus)
+    set(UG_NAMES pg-ultrags-picow)
+    set(UG_MODES 8)
+    set(UG_FINAL pg-ultrags-picow-multifw)
+    set(UG_PACK_ARGS --build ${CMAKE_BINARY_DIR} --sw ${CMAKE_CURRENT_LIST_DIR} --names ${UG_NAMES} --modes ${UG_MODES})
+    set(UG_LINKER ${CMAKE_BINARY_DIR}/${UG_FINAL}.ld)
+    add_custom_command(OUTPUT ${UG_LINKER} ${CMAKE_BINARY_DIR}/generated/multifw/layout.json
+        COMMAND ${Python3_EXECUTABLE} ${UG_PACKER} layout ${UG_PACK_ARGS}
+        DEPENDS ${UG_PACKER} multifw/fw_memmap_c2ram.ld VERBATIM)
+    add_custom_target(generate_flash_firmware_h DEPENDS ${UG_LINKER})
+    build_ultrags_picow(${UG_FINAL})
+    add_dependencies(${UG_FINAL} generate_flash_firmware_h)
+    add_multifw_bundle()
 elseif(PROJECT_TYPE STREQUAL "ULTRAGS")
     set(FW_TARGET pg-ultrags)
     build_ultrags(pg-ultrags FALSE)
